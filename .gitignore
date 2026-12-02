@@ -1,0 +1,16 @@
+node_modules/
+*.tgz
+npm-debug.log*
+.DS_Store
+.env
+.env.*
+*.pem
+*.key
+.idea/
+.vscode/
+dist/
+coverage/
+.pi/
+.ovis/
+tasks/
+/herd.json
