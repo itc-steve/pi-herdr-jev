@@ -3,7 +3,8 @@
  */
 
 import { fileURLToPath } from "node:url";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { getAgentDir, getPackageDir, parseArgs } from "@earendil-works/pi-coding-agent";
@@ -84,13 +85,39 @@ function installedPiCli(packageDir: string): string {
   return cli;
 }
 
-function parentToolFlags(sameProject: boolean): string[] {
+function parentPiArgs(): ReturnType<typeof parseArgs> | undefined {
   const entry = process.argv[1];
-  if (!entry || process.argv.length <= 2) return [];
+  if (!entry || process.argv.length <= 2) return undefined;
   // An SDK host's -e or --tools need not be Pi options.
   const compiledPi = process.versions.bun && /^pi(?:\.exe)?$/i.test(basename(process.execPath));
-  if (!compiledPi && (!existsSync(entry) || realpathSync(entry) !== realpathSync(installedPiCli(getPackageDir())))) return [];
-  const parent = parseArgs(process.argv.slice(2));
+  if (!compiledPi && (!existsSync(entry) || realpathSync(entry) !== realpathSync(installedPiCli(getPackageDir())))) return undefined;
+  return parseArgs(process.argv.slice(2));
+}
+
+/** Ovis 0.5.14 keys this generated extension to the parent's pane; neither backend can mint a child's hook. */
+export function assertWorkerLaunchSafe(): void {
+  if (process.platform !== "linux") return;
+  const extensions = parentPiArgs()?.extensions ?? [];
+  if (!extensions.length) return;
+  const canonical = (path: string) => existsSync(path) ? realpathSync(path) : resolve(path);
+  for (const extension of extensions) {
+    if (/^[\w+.-]+:/.test(extension) && !extension.startsWith("file:")) continue;
+    const path = extension.startsWith("file:") ? fileURLToPath(extension)
+      : extension.startsWith("~/") ? join(homedir(), extension.slice(2)) : resolve(extension);
+    // Ovis's exact generated namespace also covers custom state dirs not advertised in the parent's env.
+    for (const candidate of [path, canonical(path)]) {
+      if (!/^[a-f0-9]{64}\.js$/.test(basename(candidate))) continue;
+      const dir = dirname(candidate);
+      if (basename(dir) === "approval hooks" || basename(canonical(dir)) === "approval hooks") {
+        throw new SpawnError("Ovis per-launch approval hook cannot be inherited by a worker: this launcher cannot obtain a child-specific hook. No job was dispatched. Use a separately Ovis-launched agent with its own approvals, or wait for child-hook support; do not remove the hook or disable approvals to bypass this refusal.");
+      }
+    }
+  }
+}
+
+function parentToolFlags(sameProject: boolean): string[] {
+  const parent = parentPiArgs();
+  if (!parent) return [];
   const flags: string[] = [];
   if (parent.noTools) flags.push("--no-tools");
   if (parent.noBuiltinTools) flags.push("--no-builtin-tools");
@@ -164,6 +191,7 @@ export async function spawnJob(opts: {
   if (process.env.PI_HERD_PRIVATE === "1" || process.env.PI_HERD_WORKER === "1") {
     throw new SpawnError("workers cannot spawn further jobs.");
   }
+  assertWorkerLaunchSafe();
   let privateWorker: ReturnType<typeof resolveWorker> | undefined;
   if (isPrivate) {
     if (!config.private.enabled) {

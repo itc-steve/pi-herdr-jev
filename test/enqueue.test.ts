@@ -3,9 +3,10 @@ import { runScope } from "./run-scope.ts";
 import { it, after } from "node:test";
 import { routingFixture } from "./jev-fixture.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
+import { getPackageDir } from "@earendil-works/pi-coding-agent";
+import { mkdtempSync, writeFileSync, appendFileSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { HerdRuntime } from "../src/herd/actions.ts";
 import type { HerdrClient } from "../src/herdr/client.ts";
 import type { Mailbox } from "../src/herd/mailbox.ts";
@@ -21,6 +22,41 @@ const { createLocalStreamLock } = await import("../src/local-lock.ts");
 const { createHerdMonitor } = await import("../src/herd/monitor.ts");
 const { createJobQueue } = await import("../src/herd/queue.ts");
 const { openMailbox } = await import("../src/herd/mailbox.ts");
+
+it("Linux Ovis approval refusal is pre-routing/pre-admission for both backends", { skip: process.platform !== "linux" }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "enqueue-ovis-"));
+  const config = parseHerdConfig({ sessionDir: root, workers: { local: { model: "local/test", thinking: "off", preflight: false } } });
+  createRun(root, "no-admission", undefined, runScope);
+  const files = readdirSync(root, { recursive: true });
+  const beforeArgv = process.argv;
+  const beforeState = process.env.OVIS_STATE_DIR;
+  const cli = resolve(getPackageDir(), JSON.parse(readFileSync(resolve(getPackageDir(), "package.json"), "utf8")).bin.pi);
+  try {
+    process.env.OVIS_STATE_DIR = join(root, "ovis-state");
+    process.argv = [process.execPath, cli, "-e", join(process.env.OVIS_STATE_DIR, "approval hooks", "d".repeat(64) + ".js")];
+    for (const kind of ["core", "herdr"] as const) {
+      const queue = createJobQueue();
+      const state = createHerdState();
+      const runtime = { runScope, getConfig: () => config, state, queue, localLock: createLocalStreamLock(1),
+        herdr: () => ({ kind }), routingContext: { classify: () => assert.fail("must not route") },
+      } as unknown as HerdRuntime;
+      try {
+        await assert.rejects(executeHerd(runtime, { action: "spawn", task: "Synthetic", output: "blocked.md" }), /Ovis.*per-launch.*approval.*child-specific/i);
+        assert.equal(runtime.router, undefined);
+        assert.deepEqual(queue.list(), []);
+        assert.deepEqual(state.jobs, {});
+        assert.deepEqual(state.order, []);
+        assert.equal(state.mailboxes.size, 0);
+        assert.equal(runtime.localLock.inUse(), 0);
+        assert.deepEqual(readdirSync(root, { recursive: true }), files);
+      } finally { queue.dispose(); }
+    }
+  } finally {
+    process.argv = beforeArgv;
+    if (beforeState === undefined) delete process.env.OVIS_STATE_DIR; else process.env.OVIS_STATE_DIR = beforeState;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 it("waitForQueuedJob reports budget expiry as a state instead of throwing; caller abort stays hard", async () => {
   const pending = new Promise<void>(() => {});

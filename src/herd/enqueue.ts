@@ -8,7 +8,7 @@ import { assertLaneAvailable, parsePathList } from "../lanes.ts";
 import { assertOutputName, ensureJobSessionFile, resolveHandoffPath } from "../handoff.ts";
 import { nextJobId, requireActiveOrRef } from "../runs.ts";
 import { shortTabLabel } from "./boot.ts";
-import { spawnJob } from "./spawn.ts";
+import { assertWorkerLaunchSafe, spawnJob } from "./spawn.ts";
 import { TERMINAL_RUNTIME_REQUIRED } from "../herdr/runtime.ts";
 import { createJevRouter, formatRouting } from "./jev.ts";
 
@@ -21,6 +21,7 @@ export async function enqueueSpawn(runtime: HerdRuntime, params: HerdActionParam
   if (!task) throw new Error("task is required");
   const herdr = runtime.herdr();
   if (!herdr) throw new Error(TERMINAL_RUNTIME_REQUIRED);
+  assertWorkerLaunchSafe();
   const owns = parsePathList(params.owns);
   const forbid = parsePathList(params.forbid);
   assertLaneAvailable({ key: "new", owns, forbid, inFlight: [] });

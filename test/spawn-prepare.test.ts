@@ -11,9 +11,9 @@ import {
   taskPreview,
 } from "../src/herd/boot.ts";
 import type { HerdrClient } from "../src/herdr/client.ts";
-import { writeFileSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { writeFileSync, mkdtempSync, readFileSync, readdirSync, mkdirSync, symlinkSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import {
   parseHerdSlashArgs,
@@ -423,6 +423,78 @@ describe("private spawn contract", () => {
     };
   }
 
+  it("Linux refuses inherited Ovis per-launch -e hooks before either backend allocates anything", { skip: process.platform !== "linux" }, async () => {
+    const root = mkdtempSync(join(tmpdir(), "ovis-approval-fixture-"));
+    const beforeArgv = process.argv;
+    const beforeXdg = process.env.XDG_CONFIG_HOME;
+    const beforeState = process.env.OVIS_STATE_DIR;
+    const cli = resolve(getPackageDir(), JSON.parse(readFileSync(resolve(getPackageDir(), "package.json"), "utf8")).bin.pi);
+    const hash = "a".repeat(64) + ".js";
+    const hooks = join(root, "ovis", "approval hooks");
+    mkdirSync(hooks, { recursive: true });
+    // Inert synthetic file only; never inspect an actual user's generated hook or key.
+    writeFileSync(join(hooks, hash), "// synthetic fixture");
+    symlinkSync(hooks, join(root, "hook-link"));
+    symlinkSync(join(hooks, hash), join(root, "extension-alias.js"));
+    const redirected = join(root, "moved-state");
+    mkdirSync(redirected);
+    symlinkSync(root, join(redirected, "approval hooks"));
+    writeFileSync(join(root, hash), "// synthetic fixture");
+    try {
+      process.env.XDG_CONFIG_HOME = root;
+      process.env.OVIS_STATE_DIR = join(root, "custom-state");
+      const paths = [join(hooks, hash), relative(process.cwd(), join(hooks, hash)), join(root, "hook-link", hash),
+        join(root, "extension-alias.js"), join(redirected, "approval hooks", hash), join(root, "custom-state", "approval hooks", hash),
+        join(root, "herdr-web-ui", "approval hooks", hash), join(root, "unadvertised-state", "approval hooks", hash)];
+      for (const backend of ["herdr", "core"] as const) for (const ext of paths) {
+        const h = spawnHarness(false);
+        (h.herdr as { kind: string }).kind = backend;
+        const files = readdirSync(h.config.sessionDir, { recursive: true });
+        process.argv = [process.execPath, cli, "-ne", "-e", "builtin:tool-search", "-e", ext];
+        await assert.rejects(spawnJob(spawnOpts(h, { task: "Synthetic", output: "blocked.md" })), /Ovis.*per-launch.*approval.*child-specific/i);
+        assert.equal(h.createTabCalls(), 0);
+        assert.deepEqual(h.slotLanes(), []);
+        assert.deepEqual(h.bootedCmds(), []);
+        assert.deepEqual(h.state.jobs, {});
+        assert.equal(h.localLock.inUse(), 0);
+        assert.deepEqual(readdirSync(h.config.sessionDir, { recursive: true }), files);
+      }
+      process.env.XDG_CONFIG_HOME = join(homedir(), ".config");
+      process.argv = [process.execPath, cli, "--extension", `~/.config/ovis/approval hooks/${hash}`];
+      const h = spawnHarness(false);
+      await assert.rejects(spawnJob(spawnOpts(h, { task: "Synthetic", output: "home.md" })), /Ovis.*per-launch/i);
+    } finally {
+      process.argv = beforeArgv;
+      if (beforeXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = beforeXdg;
+      if (beforeState === undefined) delete process.env.OVIS_STATE_DIR; else process.env.OVIS_STATE_DIR = beforeState;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("Linux preserves unrelated extensions, including approval-like names, and ignores SDK flags and prompt text", { skip: process.platform !== "linux" }, async () => {
+    const h = spawnHarness(false);
+    const beforeArgv = process.argv;
+    const cli = resolve(getPackageDir(), JSON.parse(readFileSync(resolve(getPackageDir(), "package.json"), "utf8")).bin.pi);
+    const root = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+    const hook = join(root, "ovis", "approval hooks", "b".repeat(64) + ".js");
+    const extensions = ["./ovis-approvals.ts", "./approval hooks/normal.js", "./unrelated/extensions/" + "c".repeat(64) + ".js",
+      "./approval-hooks/" + "c".repeat(64) + ".js", "./approval hooks/" + "c".repeat(64) + ".ts",
+      join(root, "ovis", "approval hooks", "ordinary.js"), "builtin:tool-search"];
+    try {
+      process.argv = [process.execPath, cli, "--no-tools", "-xt", "mcp__hidden__*", ...extensions.flatMap(ext => ["-e", ext]), "--", "-e", hook];
+      await spawnJob(spawnOpts(h, { task: "Synthetic", output: "allowed.md" }));
+      const { argv } = inspectLaunch(h.bootedCmds().find(c => c.includes("pi --model"))!);
+      assert.ok(argv.includes("--no-tools"));
+      assert.equal(argv[argv.indexOf("--exclude-tools") + 1], "mcp__hidden__*");
+      for (const ext of extensions) assert.ok(argv.includes(ext.startsWith("builtin:") ? ext : resolve(ext)));
+      assert.ok(!argv.includes(hook));
+      process.argv = [process.execPath, resolve("test/spawn-prepare.test.ts"), "-e", hook];
+      const sdk = spawnHarness(false);
+      await spawnJob(spawnOpts(sdk, { task: "Synthetic SDK host", output: "sdk.md" }));
+      assert.equal(sdk.createTabCalls(), 1);
+    } finally { process.argv = beforeArgv; }
+  });
+
   it("private kick banner replaces the generic LOCAL worker banner", () => {
     const kick = buildHandoffKick({
       task: "rotate the token",
@@ -628,7 +700,7 @@ describe("private spawn contract", () => {
     const { env, argv } = inspectLaunch(command);
     assert.equal(env.PI_CODING_AGENT_DIR, agentDir);
     assert.equal(env.OSC7577_TOKEN, undefined);
-    assert.ok(!argv.includes("--agent-dir"), "minimum Pi 1.5.2 uses the env override, not the Pi 1.7 flag");
+    assert.ok(!argv.includes("--agent-dir"), "worker launches pass the profile via the environment, not --agent-dir");
     assert.equal(env.PI_HERD_WORKER, "1");
     assert.equal(env.PI_HERD_PRIVATE, undefined);
     assert.equal(env.PI_HERD_MAILBOX, undefined);
