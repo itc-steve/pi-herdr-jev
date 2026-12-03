@@ -6,7 +6,7 @@ General setup and verification guide for developing and testing this package on 
 
 - **Windows 11** with PowerShell.
 - **Node.js >= 22.19.0** (standalone install, or the Node managed by the Pi installer).
-- **Pi** at the minimum version declared in `package.json`, installed with the Node version above. Use whichever install method upstream Pi supports (managed installer or npm); the exact install path does not matter as long as `pi` resolves on PATH.
+- The **latest stable Pi**, installed with the Node version above. Use whichever install method upstream Pi supports (managed installer or npm); the exact install path does not matter as long as `pi` resolves on PATH.
 - **Git for Windows** for running shell-based tests. Install it if `git`/`bash` are not already on PATH; its bundled Git Bash provides both.
 - **Herdr with the Ovis plugin** for live terminal/worker testing; neither is required for static checks. Follow the [README setup](README.md#setup).
 
@@ -20,12 +20,10 @@ Open a real Herdr/Ovis terminal (an ordinary SSH shell has no Herdr/Ovis termina
 
 ```powershell
 Set-Location <path-to-this-repo>
-npm.cmd ci --ignore-scripts
-npm.cmd test
-npm.cmd run typecheck
+npm.cmd run test:latest
 ```
 
-Use `npm.cmd` (not `npm`) to avoid PowerShell's npm script execution-policy issues. This package loads TypeScript directly; there is no build step. Installing dependencies (`npm.cmd ci`) may require network access depending on your cache state.
+Use `npm.cmd` (not `npm`) to avoid PowerShell's npm script execution-policy issues. This package loads TypeScript directly; there is no build step. `test:latest` needs registry access to refresh dependencies before typechecking and testing. Use the static checks below to reproduce the locked release instead.
 
 To start `pi`:
 - **If this project is already registered in your Pi agent settings**, launch with plain `pi`.

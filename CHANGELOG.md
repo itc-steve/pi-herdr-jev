@@ -2,7 +2,15 @@
 
 Fork changes to `pi-herdr-jev` are listed first. The original pi-herdr history below is retained as provenance, not claimed as new fork authorship.
 
-## [0.0.1] — standalone fork (unreleased)
+## [0.0.2] — 2026-12-03
+
+- On Linux, Herd now refuses to spawn a worker if it would inherit its parent pane’s Ovis approval hook. The check runs before Jev receives the task, the job is queued, or a terminal opens. It applies to both Herdr TUI and core; spawns without a per-launch hook are unchanged.
+- If you see this refusal, launch the agent separately through Ovis so it gets its own approvals. Herd cannot yet request a child-specific hook. Do not disable approvals to work around the refusal.
+- Development now targets the latest stable Pi rather than the 1.5.2 pin. Run `npm run test:latest` to refresh dependencies and test; the lockfile records the release baseline. This release requires Pi 1.8.0 or newer.
+
+**Verified on Linux:** Typecheck and all 611 tests passed on Pi 1.8.0 with the Ovis 0.5.14 bridge test enabled. No Windows or visual model-menu testing was performed. `npm audit --omit=dev` reported no findings; the full development tree had two moderate transitive findings and no high or critical findings at release time.
+
+## [0.0.1] — initial public snapshot
 
 ### Security
 

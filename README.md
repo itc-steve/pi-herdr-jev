@@ -1,6 +1,6 @@
 # Herdr + Jev
 
-Herdr + Jev is a Pi extension that delegates coding tasks to local or hosted workers in Ovis/Herdr tabs. Version `0.0.1` is an experimental development snapshot for Wayland Linux and native Windows 11.
+Herdr + Jev is a Pi extension that delegates coding tasks to local or hosted workers in Ovis/Herdr tabs. Version `0.0.2` was tested on Linux. Native Windows 11 remains a target but was not tested for this release.
 
 Even when the worker runs locally, the hosted Jev classifier receives a filtered task description. Redaction can miss secrets and personal information. Read the [privacy limits](#privacy-read-this-first) before using confidential data.
 
@@ -32,7 +32,7 @@ See [redaction coverage and known gaps](docs/redaction-coverage.md). Do not use 
 ### 1. Install the prerequisites
 
 - Linux with Wayland, or native Windows 11. These are the intended environments, not a promise of support for every desktop or OS.
-- Node.js **22.19.0+**, Git, and **Pi 1.5.2+ installed under Node**.
+- Node.js **22.19.0+**, Git, and **Pi 1.8.0+ installed under Node**. Use the latest stable Pi for development.
 - Herdr with the [Ovis plugin installed and running](https://github.com/devswha/ovis#install).
 - TypeSafe access for `typesafe/jev-latest`, a local OpenAI-compatible model server, and authentication for any cloud workers you want.
 
@@ -162,6 +162,7 @@ After an Ovis/Herdr/Pi update, repeat the harmless worker check above. Check the
 | Symptom | Check |
 | --- | --- |
 | Missing terminal runtime | Open Pi from the Ovis/Herdr terminal, not an unrelated shell. |
+| Ovis per-launch approval hook refusal (Linux) | Ovis 0.5.14 binds its generated hook to the parent pane. Herd's TUI/core launchers cannot obtain an independent child hook, so spawn is refused before routing/admission. Use a separately Ovis-launched agent with its own approvals, or wait for child-hook support; do not remove the hook or disable approvals to bypass the refusal. The guard reserves Ovis's exact `approval hooks/<64 lowercase hex>.js` namespace, including resolved aliases and custom state folders; ordinary extension names and tool filters are unchanged. |
 | Unknown model / blocked routing | Correct model IDs, TypeSafe credentials and the private trust list. |
 | Local worker unavailable | Server reachability, unauthenticated `/models` and exact served ID. |
 | Tools missing or duplicated | Extension loading and competing Herd/ask-user packages. |
@@ -170,12 +171,12 @@ After an Ovis/Herdr/Pi update, repeat the harmless worker check above. Check the
 ## Development and verification
 
 ```sh
-npm ci --ignore-scripts
-npm test
-npm run typecheck
+npm run test:latest
 npm audit
 npm pack --dry-run --ignore-scripts
 ```
+
+`test:latest` updates this checkout’s development dependencies (including Pi’s npm `latest` release), then typechecks and runs the suite. It updates `package-lock.json`, not your global Pi installation. To reproduce the recorded release instead, use `npm ci --ignore-scripts`, `npm run typecheck`, and `npm test`.
 
 The default suite uses synthetic routing/terminal boundaries. For the actual Ovis ask bridge, set `OVIS_CHECKOUT` to a matching read-only Ovis source checkout and rerun the tests. That is still not a visual desktop test.
 

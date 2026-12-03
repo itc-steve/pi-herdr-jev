@@ -1,6 +1,6 @@
 {
   "name": "pi-herdr-jev",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Standalone pi-herdr fork with Jev-selected workers, queued tasks, write lanes, and private-local operations.",
   "keywords": [
     "pi-package",
@@ -20,7 +20,8 @@
   },
   "scripts": {
     "test": "node --experimental-strip-types --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:latest": "npm update --include=dev --ignore-scripts && npm run typecheck && npm test"
   },
   "files": [
     "index.ts",
@@ -44,9 +45,9 @@
     ]
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": ">=1.5.2",
-    "@earendil-works/pi-coding-agent": ">=1.5.2",
-    "@earendil-works/pi-tui": ">=1.5.2",
+    "@earendil-works/pi-ai": ">=1.8.0",
+    "@earendil-works/pi-coding-agent": ">=1.8.0",
+    "@earendil-works/pi-tui": ">=1.8.0",
     "typebox": "*"
   },
   "peerDependenciesMeta": {
@@ -64,11 +65,11 @@
     }
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.5.2",
-    "@earendil-works/pi-coding-agent": "1.5.2",
-    "@earendil-works/pi-tui": "1.5.2",
-    "@types/node": "26.0.0",
-    "typebox": "1.3.27",
-    "typescript": "7.0.2"
+    "@earendil-works/pi-ai": "latest",
+    "@earendil-works/pi-coding-agent": "latest",
+    "@earendil-works/pi-tui": "latest",
+    "@types/node": "^26.6.11",
+    "typebox": "^1.4.7",
+    "typescript": "^7.0.2"
   }
 }
