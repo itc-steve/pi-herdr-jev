@@ -3,7 +3,7 @@
  */
 
 import { fileURLToPath } from "node:url";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -90,25 +90,26 @@ function parentPiArgs(): ReturnType<typeof parseArgs> | undefined {
   if (!entry || process.argv.length <= 2) return undefined;
   // An SDK host's -e or --tools need not be Pi options.
   const compiledPi = process.versions.bun && /^pi(?:\.exe)?$/i.test(basename(process.execPath));
-  if (!compiledPi && (!existsSync(entry) || realpathSync(entry) !== realpathSync(installedPiCli(getPackageDir())))) return undefined;
+  if (!compiledPi && (!existsSync(entry) || realpathSync.native(entry) !== realpathSync.native(installedPiCli(getPackageDir())))) return undefined;
   return parseArgs(process.argv.slice(2));
 }
 
-/** Ovis 0.5.14 keys this generated extension to the parent's pane; neither backend can mint a child's hook. */
+/** Ovis binds approvals and live replies to one pane; neither backend can mint a child's hook. */
 export function assertWorkerLaunchSafe(): void {
-  if (process.platform !== "linux") return;
   const extensions = parentPiArgs()?.extensions ?? [];
   if (!extensions.length) return;
-  const canonical = (path: string) => existsSync(path) ? realpathSync(path) : resolve(path);
+  const canonical = (path: string) => existsSync(path) ? realpathSync.native(path) : resolve(path);
+  const name = (path: string) => process.platform === "win32" ? basename(path).toLowerCase() : basename(path);
   for (const extension of extensions) {
-    if (/^[\w+.-]+:/.test(extension) && !extension.startsWith("file:")) continue;
+    // A Windows drive prefix (including drive-relative C:foo) is a path, not a package scheme.
+    if (!parse(extension).root && /^[\w+.-]+:/.test(extension) && !extension.startsWith("file:")) continue;
     const path = extension.startsWith("file:") ? fileURLToPath(extension)
-      : extension.startsWith("~/") ? join(homedir(), extension.slice(2)) : resolve(extension);
+      : extension.startsWith("~/") || extension.startsWith(`~${sep}`) ? join(homedir(), extension.slice(2)) : resolve(extension);
     // Ovis's exact generated namespace also covers custom state dirs not advertised in the parent's env.
     for (const candidate of [path, canonical(path)]) {
-      if (!/^[a-f0-9]{64}\.js$/.test(basename(candidate))) continue;
+      if (!/^[a-f0-9]{64}\.js$/.test(name(candidate))) continue;
       const dir = dirname(candidate);
-      if (basename(dir) === "approval hooks" || basename(canonical(dir)) === "approval hooks") {
+      if (name(dir) === "approval hooks" || name(canonical(dir)) === "approval hooks") {
         throw new SpawnError("Ovis per-launch approval hook cannot be inherited by a worker: this launcher cannot obtain a child-specific hook. No job was dispatched. Use a separately Ovis-launched agent with its own approvals, or wait for child-hook support; do not remove the hook or disable approvals to bypass this refusal.");
       }
     }

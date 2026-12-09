@@ -10,7 +10,8 @@ import { createRemoteAsk } from "../src/ask/remote-ask.ts";
 import type { AskUserResult, Question } from "../src/ask/types.ts";
 
 test("unmodified Ovis integration relays state, required-answer rejection, submission and stale-flow refusal", {
-  skip: process.env.OVIS_CHECKOUT ? false : "Set OVIS_CHECKOUT to a read-only Ovis checkout to check its real bridge",
+  skip: process.platform === "win32" ? "Ovis does not start its Pi ask socket on Windows"
+    : process.env.OVIS_CHECKOUT ? false : "Set OVIS_CHECKOUT to a read-only Ovis checkout to check its real bridge",
 }, async () => {
   const { createPiAskBridge } = await import(pathToFileURL(resolve(process.env.OVIS_CHECKOUT!, "integrations/pi-ask.ts")).href);
   const emitter = new EventEmitter();

@@ -2,6 +2,11 @@
 
 Fork changes to `pi-herdr-jev` are listed first. The original pi-herdr history below is retained as provenance, not claimed as new fork authorship.
 
+## [Unreleased]
+
+- Refuse worker launches on every platform when the worker would inherit an Ovis pane's approval hook. Ovis 0.5.16 also streams Pi replies through this hook.
+- On herdr-core, ignore other machines' terminals when listing local panes, resolving labels, or locating a worker for cleanup.
+
 ## [0.0.2] — 2026-12-03
 
 - On Linux, Herd now refuses to spawn a worker if it would inherit its parent pane’s Ovis approval hook. The check runs before Jev receives the task, the job is queued, or a terminal opens. It applies to both Herdr TUI and core; spawns without a per-launch hook are unchanged.

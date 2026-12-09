@@ -23,7 +23,7 @@ const { createHerdMonitor } = await import("../src/herd/monitor.ts");
 const { createJobQueue } = await import("../src/herd/queue.ts");
 const { openMailbox } = await import("../src/herd/mailbox.ts");
 
-it("Linux Ovis approval refusal is pre-routing/pre-admission for both backends", { skip: process.platform !== "linux" }, async () => {
+it("Ovis approval refusal is pre-routing/pre-admission for both backends", async () => {
   const root = mkdtempSync(join(tmpdir(), "enqueue-ovis-"));
   const config = parseHerdConfig({ sessionDir: root, workers: { local: { model: "local/test", thinking: "off", preflight: false } } });
   createRun(root, "no-admission", undefined, runScope);

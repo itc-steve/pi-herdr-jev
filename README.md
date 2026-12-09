@@ -38,7 +38,7 @@ See [redaction coverage and known gaps](docs/redaction-coverage.md). Do not use 
 
 The examples use a local Bonsai server for `Ternary-Bonsai-2.5-27B` at thinking `xhigh`. The model server is not bundled. The model server may run on another machine you trust; size its hardware for your chosen model. Windows shell-based unit tests also need Git for Windows.
 
-**Windows limitation:** Ovis 0.5.12's Pi question bridge explicitly skips Windows. Use the Pi terminal question UI there; core terminal/named-pipe support is separate. Full Windows desktop parity has not been verified.
+**Windows limitation:** Ovis 0.5.16's Pi question bridge explicitly skips Windows. Use the Pi terminal question UI there; core terminal/named-pipe support is separate. Full Windows desktop parity has not been verified.
 
 ### 2. Get the extension
 
@@ -162,7 +162,8 @@ After an Ovis/Herdr/Pi update, repeat the harmless worker check above. Check the
 | Symptom | Check |
 | --- | --- |
 | Missing terminal runtime | Open Pi from the Ovis/Herdr terminal, not an unrelated shell. |
-| Ovis per-launch approval hook refusal (Linux) | Ovis 0.5.14 binds its generated hook to the parent pane. Herd's TUI/core launchers cannot obtain an independent child hook, so spawn is refused before routing/admission. Use a separately Ovis-launched agent with its own approvals, or wait for child-hook support; do not remove the hook or disable approvals to bypass the refusal. The guard reserves Ovis's exact `approval hooks/<64 lowercase hex>.js` namespace, including resolved aliases and custom state folders; ordinary extension names and tool filters are unchanged. |
+| Remote terminals missing from `herdr list` on core | Expected: Herd only lists and controls terminals on this machine. A connected PC's terminals are not local worker targets. |
+| Ovis per-launch approval hook refusal | Ovis 0.5.16 binds shell approvals and live chat replies to the launching pane. On any platform, Herd's TUI/core launchers refuse to spawn before routing/admission if the worker would inherit that hook. Use a separately Ovis-launched agent with its own approvals, or wait for child-hook support; do not remove the hook or disable approvals to bypass the refusal. The guard reserves Ovis's exact `approval hooks/<64 lowercase hex>.js` namespace, including resolved aliases and custom state folders; ordinary extension names and tool filters are unchanged. |
 | Unknown model / blocked routing | Correct model IDs, TypeSafe credentials and the private trust list. |
 | Local worker unavailable | Server reachability, unauthenticated `/models` and exact served ID. |
 | Tools missing or duplicated | Extension loading and competing Herd/ask-user packages. |

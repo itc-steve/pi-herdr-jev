@@ -50,11 +50,11 @@ These require a running Ovis/Herdr environment and are optional for basic Window
 
 1. Start a real Herdr/Ovis terminal and run `pi`.
 2. Confirm the `herd` tool registers exactly once (no duplicate tool set).
-3. Run a simple local worker job end-to-end and confirm result delivery.
-4. Verify the `ask_user` chat card renders and accepts an answer in the terminal panel.
+3. From an Ovis-launched Pi with its per-launch approval hook, request a harmless worker. Expect a refusal before routing and no new job or tab. Do not disable approvals to make it pass. In a session that normally runs without that hook, a harmless worker should still return its result.
+4. Verify `ask_user` accepts an answer in Pi's terminal panel, not an Ovis chat card.
 
 ## Terminal backend and Windows ask bridge
 
 Use Node-installed Pi for the core terminal backend (named-pipe transport). A standalone compiled Pi executable on Windows is rejected for managed worker launches: Herd must suppress terminal auto-resume before Pi starts, without dropping the worker's restrictions on restart.
 
-The upstream Ovis 0.5.12 Pi ask bridge explicitly skips `win32`. It is **not** a Windows path for this package. Do not rely on it for Windows chat-card or ask-card functionality, and do not report its behavior as a capability of this repo. If a live Windows chat-card path is needed, it must come from a separately maintained Ovis Windows build; that is outside this package's scope.
+The upstream Ovis 0.5.16 Pi ask bridge explicitly skips `win32`. It is **not** a Windows path for this package. Do not rely on it for Windows chat-card or ask-card functionality, and do not report its behavior as a capability of this repo. If a live Windows chat-card path is needed, it must come from a separately maintained Ovis Windows build; that is outside this package's scope.

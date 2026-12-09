@@ -15,6 +15,7 @@ import { writeFileSync, mkdtempSync, readFileSync, readdirSync, mkdirSync, symli
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import {
   parseHerdSlashArgs,
   HerdSlashHelpError,
@@ -423,7 +424,7 @@ describe("private spawn contract", () => {
     };
   }
 
-  it("Linux refuses inherited Ovis per-launch -e hooks before either backend allocates anything", { skip: process.platform !== "linux" }, async () => {
+  it("refuses inherited Ovis per-launch -e hooks before either backend allocates anything", async () => {
     const root = mkdtempSync(join(tmpdir(), "ovis-approval-fixture-"));
     const beforeArgv = process.argv;
     const beforeXdg = process.env.XDG_CONFIG_HOME;
@@ -434,18 +435,27 @@ describe("private spawn contract", () => {
     mkdirSync(hooks, { recursive: true });
     // Inert synthetic file only; never inspect an actual user's generated hook or key.
     writeFileSync(join(hooks, hash), "// synthetic fixture");
-    symlinkSync(hooks, join(root, "hook-link"));
-    symlinkSync(join(hooks, hash), join(root, "extension-alias.js"));
+    const directoryLink = process.platform === "win32" ? "junction" : "dir";
+    symlinkSync(hooks, join(root, "hook-link"), directoryLink);
+    const target = join(root, "target");
     const redirected = join(root, "moved-state");
+    mkdirSync(target);
     mkdirSync(redirected);
-    symlinkSync(root, join(redirected, "approval hooks"));
-    writeFileSync(join(root, hash), "// synthetic fixture");
+    symlinkSync(target, join(redirected, "approval hooks"), directoryLink);
+    writeFileSync(join(target, hash), "// synthetic fixture");
     try {
       process.env.XDG_CONFIG_HOME = root;
       process.env.OVIS_STATE_DIR = join(root, "custom-state");
       const paths = [join(hooks, hash), relative(process.cwd(), join(hooks, hash)), join(root, "hook-link", hash),
-        join(root, "extension-alias.js"), join(redirected, "approval hooks", hash), join(root, "custom-state", "approval hooks", hash),
+        pathToFileURL(join(hooks, hash)).href, join(redirected, "approval hooks", hash), join(root, "custom-state", "approval hooks", hash),
         join(root, "herdr-web-ui", "approval hooks", hash), join(root, "unadvertised-state", "approval hooks", hash)];
+      if (process.platform === "win32") {
+        paths.push(join(root, "ovis", "APPROVAL HOOKS", hash.toUpperCase()));
+      } else {
+        const alias = join(root, "extension-alias.js");
+        symlinkSync(join(hooks, hash), alias);
+        paths.push(alias);
+      }
       for (const backend of ["herdr", "core"] as const) for (const ext of paths) {
         const h = spawnHarness(false);
         (h.herdr as { kind: string }).kind = backend;
@@ -471,7 +481,7 @@ describe("private spawn contract", () => {
     }
   });
 
-  it("Linux preserves unrelated extensions, including approval-like names, and ignores SDK flags and prompt text", { skip: process.platform !== "linux" }, async () => {
+  it("preserves unrelated extensions, including approval-like names, and ignores SDK flags and prompt text", async () => {
     const h = spawnHarness(false);
     const beforeArgv = process.argv;
     const cli = resolve(getPackageDir(), JSON.parse(readFileSync(resolve(getPackageDir(), "package.json"), "utf8")).bin.pi);
