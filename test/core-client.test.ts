@@ -216,10 +216,24 @@ test("core 0.1.17 omits the machines field when no remote machines exist", async
   await assert.rejects(malformed.client.listTerminals(), /list response/);
 });
 
+test("a machine-qualified terminal does not hide local terminals or become a worker candidate", async t => {
+  const labels = { "pi-herdr.job": "job" };
+  const local = terminal({ labels });
+  const remote = terminal({ labels, address: "other/t2" });
+  const { client } = await fake(t, (_, s) => reply(s, { terminals: [remote, local], hidden_finished: 0 }));
+  assert.deepEqual(await client.listTerminals(), [local]);
+  assert.deepEqual(await client.findWorkerTerminals("job"), [local]);
+  await assert.rejects(client.getTerminal(remote.address), /local core terminal id/);
+});
+
 test("list/read/input reject malformed results and get rejects mismatched identity", async t => {
   for (const result of [{}, { terminals: [terminal({ status: "idle" })], hidden_finished: 0, machines: [] }]) {
     const { client } = await fake(t, (_, s) => reply(s, result));
     await assert.rejects(client.listTerminals(), /list|status/);
+  }
+  for (const address of ["wrong", "/t2", "other/not-a-terminal"]) {
+    const { client } = await fake(t, (_, s) => reply(s, { terminals: [terminal({ address })], hidden_finished: 0 }));
+    await assert.rejects(client.listTerminals(), /Invalid core terminal response/);
   }
   const { client } = await fake(t, (_, s) => reply(s, {}));
   await assert.rejects(client.readTerminal("t2"), /read response/);

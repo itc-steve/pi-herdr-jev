@@ -186,7 +186,12 @@ export function createCoreClient(options: { socketPath: string; terminalId: stri
     const result = await request("terminal.list", filters, signal);
     // 0.1.17 omits empty machines despite listing it as required in its generated schema.
     if (!object(result) || !Array.isArray(result.terminals) || !natural(result.hidden_finished) || (result.machines !== undefined && !Array.isArray(result.machines))) invalid("terminal.list", "Invalid terminal list response");
-    return result.terminals.map(t => parseTerminal(t, "terminal.list"));
+    return result.terminals.flatMap(t => {
+      // Core also lists machine/t7 addresses. They must never participate in local label or worker lookup.
+      const remote = typeof t?.address === "string" && /^[^/]+\/([^/]+)$/.exec(t.address);
+      if (remote && terminalId(remote[1])) return [];
+      return [parseTerminal(t, "terminal.list")];
+    });
   }
   async function readTerminal(id: string, readOptions: CoreReadOptions = {}, signal?: AbortSignal): Promise<CoreRead> {
     requireId(id);
