@@ -1,6 +1,6 @@
 # Herdr + Jev
 
-Herdr + Jev is a Pi extension that delegates coding tasks to local or hosted workers in Ovis/Herdr tabs. Version `0.0.2` was tested on Linux. Native Windows 11 remains a target but was not tested for this release.
+Herdr + Jev is a Pi extension that delegates coding tasks to local or hosted workers in Ovis/Herdr tabs.
 
 Even when the worker runs locally, the hosted Jev classifier receives a filtered task description. Redaction can miss secrets and personal information. Read the [privacy limits](#privacy-read-this-first) before using confidential data.
 
