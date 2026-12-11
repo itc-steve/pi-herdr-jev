@@ -39,7 +39,7 @@ it("exposes automatic routing without worker-selection burden and refreshes priv
   t.after(() => emit("session_shutdown", {}, {}));
   const tool = extension.tools.get("herd")!.definition;
   const startup = tool.promptGuidelines!.join("\n");
-  assert.match(startup, /Jev selects configured workers/);
+  assert.match(startup, /private=true bypasses Jev/);
   assert.match(startup, /each in a new background tab/);
   assert.match(startup, /Never split the orchestrator's tab/);
   assert.doesNotMatch(startup, /scout:|test-provider\/|Choose worker=/);
@@ -53,7 +53,7 @@ it("exposes automatic routing without worker-selection burden and refreshes priv
   };
   const check = (worker: string, privacy: boolean) => {
     const all = [...options.promptGuidelines, ...Object.values(options.toolGuidelines).flat(), ...Object.values(options.sections)].join("\n");
-    assert.equal(all.split("Jev selects configured workers").length - 1, 1);
+    assert.equal(all.split("private=true bypasses Jev").length - 1, 1);
     assert.doesNotMatch(all, /test-provider\//);
     assert.equal(all.split(REDACTION_GUIDANCE).length - 1, 1);
     assert.match(all, /Normally omit private/);
@@ -83,7 +83,7 @@ it("exposes automatic routing without worker-selection burden and refreshes priv
   const fresh = { promptGuidelines: [], toolGuidelines: { herd: [...tool.promptGuidelines!] }, sections: {} };
   await emit("before_agent_start", { messageType: "custom", systemPromptOptions: fresh }, cloud);
   assert.doesNotMatch(JSON.stringify(fresh), /scout:/);
-  assert.equal(JSON.stringify(fresh).split("Jev selects configured workers").length - 1, 1);
+  assert.equal(JSON.stringify(fresh).split("private=true bypasses Jev").length - 1, 1);
 
   // Managed workers already receive the notice in their handoff, even with dispatch disabled.
   process.env.PI_HERD_WORKER = "1";

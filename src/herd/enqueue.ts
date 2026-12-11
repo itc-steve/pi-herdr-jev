@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
+import { capacityBlocker } from "./queue.ts";
 import { createMailbox } from "./mailbox.ts";
 import type { HerdRuntime, HerdActionParams } from "./actions.ts";
 import { preflightModel, resolveWorker } from "../workers.ts";
@@ -38,12 +39,24 @@ export async function enqueueSpawn(runtime: HerdRuntime, params: HerdActionParam
   const snapshot = JSON.stringify(config);
   const router = runtime.router ??= createJevRouter();
   const generation = router.generation;
-  const decision = await router.route(config, params, runtime.routingContext, signal, { modelProbe: runtime.modelProbe, modelRegistry: runtime.modelRegistry });
+  let decision = await router.route(config, params, runtime.routingContext, signal, { modelProbe: runtime.modelProbe, modelRegistry: runtime.modelRegistry });
   signal?.throwIfAborted();
   if (router.generation !== generation) throw new DOMException("Routing aborted", "AbortError");
   if (JSON.stringify(runtime.getConfig()) !== snapshot) throw new Error("Routing blocked: configuration changed during routing; submit a new spawn.");
   // Recheck after the network/UI await, before allocating IDs, sessions, mailboxes or queue entries.
   if (outputPath && runtime.queue.list().some((j) => j.output === outputPath)) throw new Error("Each queued job needs a unique output= artifact; previous results must remain reviewable.");
+  // Decide overflow after the final await so simultaneous admissions see each other's reservations.
+  const { primary, fallback, enabled } = config.private;
+  if (enabled && fallback && decision.worker === primary && (!decision.private || config.private.allowHostedFallback !== false)) {
+    const head = config.workers[primary]!;
+    if (capacityBlocker(runtime.queue.list(), head.group, head.maxConcurrent) || (head.local && runtime.localLock.isFull())) {
+      const backup = config.workers[fallback]!;
+      try {
+        preflightModel(backup.model, backup.thinking, runtime.modelRegistry);
+        decision = { ...decision, worker: fallback, receipt: { ...decision.receipt, worker: fallback, fallback: "capacity" } };
+      } catch { /* A healthy primary can still queue if the fallback isn't registered. */ }
+    }
+  }
   params = { ...params, worker: decision.worker, private: decision.private, model: undefined, thinking: undefined };
   const selected = resolveWorker(config, params);
   const thinking = preflightModel(selected.model, selected.thinking, runtime.modelRegistry);
@@ -68,7 +81,7 @@ export async function enqueueSpawn(runtime: HerdRuntime, params: HerdActionParam
     id: jobId, group: worker.group, maxConcurrent: worker.maxConcurrent, cwd, owns, output: outputPath, after,
     run: async (jobSignal) => {
       try { return await spawnJob({
-      config,
+      config, getConfig: runtime.getConfig,
       params: { ...params, label, task, cwd, output, model: worker.model, thinking: worker.thinking,
         // timeoutMs bounds the parent's wait, never background boot or execution.
         timeoutMs: undefined, role: "do", difficulty: undefined, readOnly: owns.length === 0, waitForReply: true },

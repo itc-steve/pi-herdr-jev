@@ -89,8 +89,16 @@ it("wait returns a still-running pointer on budget expiry instead of a hard abor
     assert.equal(res.details.timedOut, true);
     assert.equal(queue.get("wait-j01")!.status, "running");
     const status = await executeHerd(runtime, { action: "status" });
+    assert.deepEqual(status.details.seats, { local: 0, model: 0 });
+    await runtime.localLock.acquire("seat-check");
+    const ticket = await monitor.reserveSlot(undefined, { model: "local/test" });
+    assert.deepEqual((await executeHerd(runtime, { action: "status" })).details.seats, { local: 1, model: 1 });
+    monitor.releaseTicket(ticket);
+    runtime.localLock.release("seat-check");
     assert.doesNotMatch(status.text, /worker=|jev-selection|explicit-private|fallback=/);
-    assert.equal((status.details.jobs as Array<Record<string, unknown>>)[0]!.routingReceipt, undefined, "legacy jobs do not invent explanations");
+    const [running] = status.details.jobs as Array<Record<string, unknown>>;
+    assert.equal(running!.held, true, "release checks need the scheduler's reservation state, not parsed status text");
+    assert.equal(running!.routingReceipt, undefined, "legacy jobs do not invent explanations");
   } finally {
     queue.dispose();
     monitor.dispose();

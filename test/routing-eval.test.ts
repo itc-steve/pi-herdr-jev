@@ -69,7 +69,7 @@ test("offline routing policy evaluation (synthetic classifier answers, not live 
       assert.equal(decision.private, scenario.expected.private);
       admitted++;
     }
-    assert.equal(calls, 1);
+    assert.equal(calls, scenario.privateRequested ? 0 : 1);
     matched++;
   });
   t.diagnostic(`Synthetic policy outcomes: ${matched}/${ROUTING_SCENARIOS.length} matched; ${admitted} admitted; ${blocked} blocked; ${classifications} stub classifier calls. No network, live accuracy, cost, or provider-latency measurements.`);

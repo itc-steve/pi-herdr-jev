@@ -80,7 +80,7 @@ describe("parseHerdConfig", () => {
     assert.equal(cfg.sessionPolicy, "per-job");
     assert.equal(cfg.maxModelConcurrent, 2);
     assert.equal(cfg.local.enabled, true);
-    assert.equal(cfg.workers.local!.model, "bonsai/Ternary-Bonsai-2.5-27B");
+    assert.equal(cfg.workers.local!.model, "sglang/RadixArk/Qwen4-35B-A3B-NVFP4");
     assert.equal(cfg.workers.local!.thinking, "xhigh");
     assert.equal(cfg.workers.deepseek!.model, "openrouter/deepseek/deepseek-v4.1-flash");
     assert.equal(cfg.workers.local!.maxConcurrent, 2);
@@ -89,9 +89,9 @@ describe("parseHerdConfig", () => {
     assert.equal(cfg.defaults.triggerTurnOnResult, true);
   });
 
-  it("implicit local defaults use Bonsai with thinking xhigh and preserve explicit overrides", () => {
+  it("implicit local defaults use Qwen4 with thinking xhigh and preserve explicit overrides", () => {
     const local = parseHerdConfig({}).local;
-    assert.equal(local.model, "bonsai/Ternary-Bonsai-2.5-27B");
+    assert.equal(local.model, "sglang/RadixArk/Qwen4-35B-A3B-NVFP4");
     assert.equal(local.thinking, "xhigh");
     const custom = parseHerdConfig({ local: { model: "custom/model", thinking: "high" } }).local;
     assert.equal(custom.model, "custom/model");
@@ -102,11 +102,8 @@ describe("parseHerdConfig", () => {
     const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
     const [models, herd] = [...readme.matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map(match => JSON.parse(match[1]!));
     const cfg = parseHerdConfig(defaultConfigObject());
-    assert.equal(`bonsai/${models.providers.bonsai.models[0].id}`, cfg.workers.local!.model);
-    for (const name of ["local", "astra", "deepseek"]) {
-      assert.equal(herd.workers[name].model, cfg.workers[name]!.model);
-      assert.equal(herd.workers[name].thinking, cfg.workers[name]!.thinking);
-    }
+    assert.equal(`sglang/${models.providers.sglang.models[0].id}`, cfg.workers.local!.model);
+    assert.deepEqual(parseHerdConfig(herd).workers, cfg.workers);
     assert.deepEqual(herd.private, cfg.private);
   });
 
@@ -114,30 +111,27 @@ describe("parseHerdConfig", () => {
     const example = JSON.parse(readFileSync(new URL("../herd.json.example", import.meta.url), "utf8"));
     const defaults = parseHerdConfig(defaultConfigObject()), configured = parseHerdConfig(example);
     assert.deepEqual(defaults.workers, configured.workers);
-    assert.deepEqual(defaults.private, { enabled: true, workers: ["local", "deepseek"] });
+    assert.deepEqual(defaults.private, { enabled: true, primary: "local", fallback: "deepseek", allowHostedFallback: false });
     assert.deepEqual(configured.private, defaults.private);
-    assert.equal(defaults.workers.astra!.model, "openai-codex/gpt-6.2-astra");
-    for (const raw of [defaultConfigObject(), example]) {
-      const { workers } = parseHerdConfig(raw);
-      assert.deepEqual(Object.keys(workers).sort(), ["astra", "deepseek", "local", "sol", "sol_high", "terra"]);
-      assert.deepEqual(Object.fromEntries(Object.entries(workers).map(([name, w]) => [name, w.thinking])), { local: "xhigh", deepseek: "high", terra: "medium", sol: "medium", sol_high: "high", astra: "xhigh" });
-      assert.equal(workers.local!.maxConcurrent, 2);
-      assert.equal(workers.deepseek!.maxConcurrent, 2);
-      for (const name of ["terra", "sol", "sol_high", "astra"]) assert.equal(workers[name]!.maxConcurrent, 4);
-      for (const name of ["terra", "sol", "sol_high", "astra"]) assert.equal(workers[name]!.group, "codex");
-      assert.equal("neon" in workers, false);
-      assert.equal(workers.deepseek!.group, "openrouter");
-      assert.equal(workers.deepseek!.local, false);
-      assert.equal(workers.sol!.model, workers.sol_high!.model);
-      assert.match(workers.local!.description, /exact one-file edit/);
-      assert.match(workers.astra!.description, /unresolved root cause/);
-      assert.match(workers.astra!.description, /Not routine implementation/);
-      assert.match(workers.sol!.description, /clear enough to ship/);
-      assert.match(workers.deepseek!.description, /independent review/);
-      assert.doesNotMatch(workers.local!.description, /Private primary/);
-      assert.doesNotMatch(workers.astra!.description, /Smartest worker/);
-      assert.doesNotMatch(workers.deepseek!.description, /Private fallback/);
+    const { workers } = defaults;
+    assert.deepEqual(Object.fromEntries(Object.entries(workers).map(([name, w]) => [name, w.thinking])), {
+      local: "xhigh", deepseek: "high", astra_medium: "medium", astra: "xhigh",
+    });
+    for (const name of ["astra_medium", "astra"]) {
+      assert.equal(workers[name]!.model, "openai-codex/gpt-6.3-astra");
+      assert.equal(workers[name]!.maxConcurrent, 4);
+      assert.equal(workers[name]!.group, "codex");
     }
+    assert.equal(workers.local!.maxConcurrent, 2);
+    assert.equal(workers.deepseek!.maxConcurrent, 2);
+    assert.equal(workers.deepseek!.group, "openrouter");
+    assert.equal(workers.deepseek!.local, false);
+    assert.match(workers.local!.description, /exact one-file edit/);
+    assert.match(workers.astra!.description, /unresolved root cause/);
+    assert.match(workers.astra_medium!.description, /routine implementation/);
+    assert.match(workers.deepseek!.description, /fallback only/);
+    assert.doesNotMatch(workers.local!.description, /Private primary/);
+    assert.doesNotMatch(workers.astra!.description, /Smartest worker/);
   });
 
   it("folds old easy/medium/hard into think rank (hard first)", () => {

@@ -34,6 +34,7 @@ import { appendJournal } from "../journal.ts";
 import { preflightLocalModel, type ModelProbeFn } from "../local/preflight.ts";
 import type { LocalStreamLock } from "../local-lock.ts";
 import type { HerdState } from "../state.ts";
+import { startReviewDiff, finishReviewDiff, reviewDiffPointer } from "./review-diff.ts";
 import type { HerdrClient } from "../herdr/client.ts";
 import {
   collectReply,
@@ -54,7 +55,7 @@ import type { HerdMonitor } from "./monitor.ts";
 import { countSessionEntries } from "../readback.ts";
 import { resolveRole, shellQuote } from "../config.ts";
 import { redactForCloud } from "../private.ts";
-import { resolveWorker } from "../workers.ts";
+import { assertPrivateWorkerAuthorized, resolveWorker } from "../workers.ts";
 import { JobCleanupError } from "./queue.ts";
 
 export class SpawnError extends Error {}
@@ -167,6 +168,8 @@ export type SpawnResult = {
 export async function spawnJob(opts: {
   runScope: RunScope;
   config: HerdConfig;
+  /** Recheck current policy after queued/boot/capacity waits without rerouting. */
+  getConfig?: () => HerdConfig;
   params: SpawnParams;
   state: HerdState;
   localLock: LocalStreamLock;
@@ -213,6 +216,10 @@ export async function spawnJob(opts: {
     }
     privateWorker = resolveWorker(config, { private: true, worker: params.worker, model: params.model });
   }
+  const authorizePrivate = () => {
+    if (privateWorker) assertPrivateWorkerAuthorized(opts.getConfig?.() ?? config, privateWorker.name, privateWorker.model);
+  };
+  authorizePrivate();
 
   const waitForReply = params.waitForReply === true;
   const requireOutput = config.defaults.requireOutput && !waitForReply;
@@ -380,6 +387,8 @@ export async function spawnJob(opts: {
       DEFAULT_BOOT_TIMEOUT_MS,
     );
 
+    authorizePrivate();
+    startReviewDiff(state, jobId, { cwd, owns, forbid, private: isPrivate, outputPath, excludePaths: [runDir], sessionDir: config.sessionDir });
     const { paneId, workspaceId } = await createAndBootJob({
       herdr,
       label,
@@ -406,7 +415,7 @@ export async function spawnJob(opts: {
       sessionFile,
       watermark,
       signal: opts.parentSignal,
-    });
+    }, authorizePrivate);
 
     const handle = {
       jobId,
@@ -469,6 +478,7 @@ export async function spawnJob(opts: {
           onStatus: status => monitor.setPaneStatus(jobId, paneId, status),
           signal: opts.parentSignal,
         });
+        finishReviewDiff(state, jobId);
         const collected = await collectReply({
           herdr,
           handle,
@@ -495,7 +505,7 @@ export async function spawnJob(opts: {
             `${resolved.local ? " [local]" : ""}\n` +
             `pane ${paneId}${workspaceId ? ` workspace ${workspaceId}` : ""}` +
             `${nudgedEnter ? " (Enter nudged)" : ""}\n\n` +
-            collected.reply,
+            collected.reply + (reviewDiffPointer(state, jobId) ? `\n${reviewDiffPointer(state, jobId)}` : ""),
           details: { handle, collected, nudgedEnter },
           handle,
         };
@@ -556,6 +566,7 @@ export async function spawnJob(opts: {
     }
     // Uncertain creation exits above; a certain pre-create failure needs no recovery label.
     if (herdr.kind === "core" && !startedPane && state.jobs[jobId]) delete state.jobs[jobId]!.coreJobLabel;
+    if (jobId) finishReviewDiff(state, jobId);
     if (ticketId) monitor.releaseTicket(ticketId);
     if (jobId) monitor.releaseThinkHold(jobId);
     if (localHeld && jobId) localLock.release(jobId);

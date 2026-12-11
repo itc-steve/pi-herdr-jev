@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { HerdConfig } from "../types.ts";
 import { ensureHerdConfigFile } from "../config.ts";
-import { formatWorkers } from "../workers.ts";
+import { assertPrivateWorkerAuthorized, formatWorkers } from "../workers.ts";
 import { enqueueSpawn, waitForQueuedJob } from "./enqueue.ts";
 import type { JobQueue } from "./queue.ts";
 import {
@@ -18,6 +18,7 @@ import {
 import { acceptedJobIds, appendJournal, completedJobIds } from "../journal.ts";
 import type { LocalStreamLock } from "../local-lock.ts";
 import type { HerdState } from "../state.ts";
+import { startReviewDiff, finishReviewDiff, invalidateReviewDiff, reviewDiffPointer } from "./review-diff.ts";
 import type { ModelProbeFn } from "../local/preflight.ts";
 import { normalizeStatus, paneHasAgent, type HerdrClient } from "../herdr/client.ts";
 import { TERMINAL_RUNTIME_REQUIRED } from "../herdr/runtime.ts";
@@ -113,6 +114,10 @@ async function continueSettledJob(
   }
 
   const config = runtime.getConfig();
+  const authorizePrivate = () => {
+    if (job.private) assertPrivateWorkerAuthorized(runtime.getConfig(), job.routingReceipt?.worker, job.model);
+  };
+  authorizePrivate();
   // Recheck after IPC: another follow-up may have already resumed this job.
   if (!SETTLED_STATUSES.has(queued.status)) throw new Error("Job is already active");
   const runDir = jobRunDir(job);
@@ -126,6 +131,8 @@ async function continueSettledJob(
     throw new Error("Could not record continuation; job remains settled. Retry after fixing journal storage.");
   }
 
+  // The previous patch stays on disk, but cannot masquerade as this continuation's result.
+  invalidateReviewDiff(runtime.state, jobId);
   // shortcut: continuation does not reopen the worker mailbox; add reopen if peer notes must work during follow-ups.
   runtime.queue.resume(jobId, async (jobSignal) => {
     let ticketId = "";
@@ -133,6 +140,7 @@ async function continueSettledJob(
     let dispatched = false;
     let cleanupFailed = false;
     try {
+      authorizePrivate();
       if (job.local) {
         await runtime.localLock.acquire(jobId, jobSignal);
         localHeld = true;
@@ -146,11 +154,15 @@ async function continueSettledJob(
         role: job.role,
         slotMax: queued.maxConcurrent,
       });
+      authorizePrivate();
+      startReviewDiff(runtime.state, jobId, {
+        cwd: queued.cwd, owns: job.owns ?? [], forbid: job.forbid, private: job.private,
+        outputPath: job.outputPath, excludePaths: [runDir], sessionDir: config.sessionDir,
+      });
       const watermark = countSessionEntries(job.sessionFile);
       const outputBaselineMtimeMs = job.outputPath ? statSync(job.outputPath, { throwIfNoEntry: false })?.mtimeMs ?? 0 : undefined;
       job.watermark = watermark;
       runtime.state.activeMonitors.add(jobId);
-      dispatched = true;
       await submitTaskToPane({
         herdr,
         paneId: job.paneId,
@@ -158,7 +170,7 @@ async function continueSettledJob(
         sessionFile: job.sessionFile,
         watermark,
         signal: jobSignal,
-      });
+      }, () => { authorizePrivate(); dispatched = true; });
       await waitForJobIdle({
         herdr,
         paneId: job.paneId,
@@ -189,6 +201,7 @@ async function continueSettledJob(
         role: job.role,
         private: job.private,
       };
+      finishReviewDiff(runtime.state, jobId);
       const collected = await collectReply({ herdr, handle, signal: jobSignal, sanitize: runtime.sanitizeForCloud });
       return { text: collected.reply, handle };
     } catch (error) {
@@ -207,6 +220,7 @@ async function continueSettledJob(
       throw error;
     } finally {
       if (!cleanupFailed) {
+        finishReviewDiff(runtime.state, jobId);
         runtime.state.activeMonitors.delete(jobId);
         if (ticketId) runtime.monitor.releaseTicket(ticketId);
         if (localHeld) runtime.localLock.release(jobId);
@@ -271,7 +285,7 @@ export async function executeHerd(
   if (action === "status") {
     const jobs = runtime.queue.list().map((j) => {
       const managed = runtime.state.jobs[j.id];
-      return { jobId: j.id, status: j.status, waitReason: j.waitReason,
+      return { jobId: j.id, status: j.status, held: j.held, waitReason: j.waitReason,
         ...(managed?.routingReceipt ? { worker: managed.routingReceipt.worker, model: managed.model, thinking: managed.thinking,
           private: managed.private === true, local: managed.local, routingReceipt: managed.routingReceipt } : {}),
       };
@@ -281,11 +295,12 @@ export async function executeHerd(
       const routing = managed ? formatRouting(managed) : "";
       return `${j.id} ${j.status}${j.held ? " [capacity/lanes held]" : ""} group=${j.group}${j.after.length ? ` after=${j.after.join(",")}` : ""}${routing ? ` · ${routing}` : ""}${j.waitReason ? ` · waiting: ${j.waitReason}` : ""}${j.error ? ` · ${runtime.sanitizeForCloud?.(j.error) ?? j.error}` : ""}`;
     });
-    const base = `herd status\nlocal seats: ${runtime.localLock.inUse()}/${runtime.localLock.maxStreamsCount()}\ntracked jobs: ${runtime.queue.list().length}`;
+    const seats = { local: runtime.localLock.inUse(), model: runtime.monitor.activeCount() };
+    const base = `herd status\nlocal seats: ${seats.local}/${runtime.localLock.maxStreamsCount()}\ntracked jobs: ${runtime.queue.list().length}`;
     const text = monLines.length
       ? `${base}\n\n${monLines.join("\n")}`
       : base;
-    return { text, details: { action, jobs } };
+    return { text, details: { action, jobs, seats } };
   }
 
   if (action === "run") {
@@ -423,6 +438,10 @@ export async function executeHerd(
     }
     if (runtime.queue.get(jobId)?.status === "running" && job.paneId) {
       if (!runtime.state.activeMonitors.has(jobId)) throw new Error("Job is waiting for dispatch; wait before steering it.");
+      const authorizePrivate = () => {
+        if (job.private) assertPrivateWorkerAuthorized(runtime.getConfig(), job.routingReceipt?.worker, job.model);
+      };
+      authorizePrivate();
       const watermark = countSessionEntries(job.sessionFile);
       await submitTaskToPane({
         herdr,
@@ -431,7 +450,7 @@ export async function executeHerd(
         sessionFile: job.sessionFile,
         watermark,
         signal,
-      });
+      }, authorizePrivate);
       return {
         text: `Steered ${jobId} on pane ${job.paneId}`,
         details: { action, jobId },
@@ -494,7 +513,7 @@ export async function executeHerd(
     };
     const collected = await collectReply({ herdr, handle, signal, sanitize: runtime.sanitizeForCloud });
     return {
-      text: collected.reply,
+      text: collected.reply + (reviewDiffPointer(runtime.state, jobId) ? `\n${reviewDiffPointer(runtime.state, jobId)}` : ""),
       details: { action, jobId, source: collected.source },
     };
   }
@@ -539,6 +558,7 @@ export async function executeHerd(
       await herdr.closePane(job.paneId, signal);
     }
     runtime.state.activeMonitors.delete(jobId);
+    finishReviewDiff(runtime.state, jobId);
     runtime.localLock.release(jobId);
     for (const entry of runtime.monitor.listJobs()) if (entry.handle.jobId === jobId) runtime.monitor.releaseTicket(entry.id);
     runtime.queue.releaseBlocked(jobId);

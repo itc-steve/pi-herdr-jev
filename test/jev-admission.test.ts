@@ -35,7 +35,7 @@ it("private health cancellation/failure allocates nothing; offline admission sel
       const choiceNames = Object.keys(request.questions?.worker?.criteria ?? {});
       const choice = choiceNames.includes("trusted") ? "trusted" : choiceNames[0];
       return { stopReason: "stop", answers: {
-        preference: preferenceAnswer(["local", "trusted"]), sensitive: { type: "bool", probability: sensitivity },
+        preference: preferenceAnswer(["local"]), sensitive: { type: "bool", probability: sensitivity },
         ...(choiceNames.length === 0 ? {} : { worker: { type: "choice", choice, confidence: 1, probabilities: Object.fromEntries(choiceNames.map((name: string) => [name, name === choice ? 1 : 0])) } }),
       } };
     },
@@ -54,7 +54,7 @@ it("private health cancellation/failure allocates nothing; offline admission sel
   assert.equal(classifierCalls, 0);
   runtime.modelProbe = () => false;
   const result = await executeHerd(runtime, params);
-  assert.equal(classifierCalls, 1);
+  assert.equal(classifierCalls, 0);
   assert.equal(result.details.worker, "trusted"); assert.equal(allocations, 1);
   assert.equal(state.jobs[result.details.jobId as string]!.private, true);
   assert.equal(state.jobs[result.details.jobId as string]!.local, false);
@@ -64,7 +64,7 @@ it("private health cancellation/failure allocates nothing; offline admission sel
   assert.equal(state.mailboxes.size, 0);
   sensitivity = 0.5;
   const automatic = await executeHerd(runtime, { ...params, private: false, output: "uncertain.md" });
-  assert.equal(classifierCalls, 2);
+  assert.equal(classifierCalls, 1);
   assert.equal(allocations, 2);
   assert.equal(automatic.details.worker, "trusted");
   assert.equal(automatic.details.private, true);
@@ -76,6 +76,98 @@ it("private health cancellation/failure allocates nothing; offline admission sel
   await assert.rejects(executeHerd(runtime, { ...params, output: "blocked.md" }), /Routing blocked/);
   assert.equal(allocations, 2); assert.deepEqual(readdirSync(runDir, { recursive: true }), after);
 });
+
+it("concurrent admissions overflow only at the primary cap and keep the fallback's own limit", async t => {
+  const root = mkdtempSync(join(tmpdir(), "herd-overflow-"));
+  const config = parseHerdConfig({ sessionDir: root, private: { enabled: true, primary: "local", fallback: "trusted" }, workers: {
+    local: { model: "local/test", thinking: "high", maxConcurrent: 2 },
+    trusted: { model: "remote/test", thinking: "high", maxConcurrent: 1 },
+  } });
+  createRun(root, "overflow", undefined, runScope);
+  const queue = createJobQueue();
+  t.after(() => { queue.dispose(); rmSync(root, { recursive: true, force: true }); });
+  // Exercise the real scheduler/receipts but hold the terminal boundary until abort.
+  const enqueue = queue.enqueue;
+  queue.enqueue = input => enqueue({ ...input, run: signal => new Promise<void>(done => signal.addEventListener("abort", () => done(), { once: true })) });
+  let classifications = 0;
+  const registry = {
+    find: (provider: string, id: string) => ({ provider, id, reasoning: true }),
+    findOfType: () => ({}), classify: async () => { classifications++; return { stopReason: "stop", answers: {
+      preference: preferenceAnswer(["local"]), sensitive: { type: "bool", probability: 0 },
+      worker: { type: "choice", choice: "local", confidence: 1, probabilities: { local: 1 } },
+    } }; },
+  };
+  const runtime = { runScope, queue, localLock: createLocalStreamLock(2), state: createHerdState(), getConfig: () => config,
+    herdr: () => ({}), modelRegistry: registry, routingContext: { modelRegistry: registry }, modelProbe: () => true,
+  } as unknown as HerdRuntime;
+  const spawn = (n: number, privateJob = true) => executeHerd(runtime, { action: "spawn", task: "Synthetic", private: privateJob, output: `${n}.md` });
+  const [first, second, overflow] = await Promise.all([spawn(1), spawn(2), spawn(3)]);
+  assert.deepEqual([first, second, overflow].map(r => r.details.worker), ["local", "local", "trusted"]);
+  assert.deepEqual(overflow.details.routingReceipt, { worker: "trusted", reason: "explicit-private", localAvailable: true, fallback: "capacity" });
+  assert.equal(runtime.state.mailboxes.size, 0);
+  const publicOverflow = await spawn(4, false);
+  assert.equal(publicOverflow.details.worker, "trusted");
+  assert.equal(publicOverflow.details.private, false);
+  assert.match(String(publicOverflow.details.waitReason), /capacity in group trusted/);
+  assert.equal(classifications, 1);
+  const id = String(first.details.jobId);
+  queue.abort(id); await queue.get(id)!.finished;
+  assert.equal((await spawn(5)).details.worker, "local");
+  config.private.allowHostedFallback = false;
+  const publicWithPrivateFallbackDisabled = await spawn(11, false);
+  assert.equal(publicWithPrivateFallbackDisabled.details.worker, "trusted");
+  assert.equal(publicWithPrivateFallbackDisabled.details.private, false);
+  assert.equal((publicWithPrivateFallbackDisabled.details.routingReceipt as any).fallback, "capacity");
+  for (const inferred of [false, true]) {
+    if (inferred) registry.classify = async () => { classifications++; return { stopReason: "stop", answers: {
+      preference: preferenceAnswer(["local"]), sensitive: { type: "bool", probability: 1 },
+      worker: { type: "choice", choice: "local", confidence: 1, probabilities: { local: 1 } },
+    } }; };
+    const queued = await spawn(inferred ? 8 : 7, !inferred);
+    assert.equal(queued.details.worker, "local");
+    assert.equal(queued.details.private, true);
+    assert.equal((queued.details.routingReceipt as any).fallback, "none");
+    assert.match(String(queued.details.waitReason), /capacity in group local/);
+  }
+  runtime.modelProbe = () => false;
+  const beforeBlocked = Object.keys(runtime.state.jobs).length;
+  for (const explicit of [false, true]) await assert.rejects(spawn(explicit ? 10 : 9, explicit), /hosted fallback.*disabled/i);
+  assert.equal(Object.keys(runtime.state.jobs).length, beforeBlocked);
+  assert.equal(runtime.state.mailboxes.size, 1, "only public overflow creates a mailbox");
+  runtime.modelProbe = () => true;
+  config.private = { enabled: true, workers: ["local", "trusted"] };
+  const legacy = await spawn(6);
+  assert.equal(legacy.details.worker, "local", "legacy trust does not opt in to hosted overflow");
+  assert.match(String(legacy.details.waitReason), /capacity in group local/);
+});
+
+for (const revoked of ["disabled", "fallback", "worker", "model"] as const) {
+  it(`queued private admission blocks dispatch after current authorization changes: ${revoked}`, async t => {
+    const root = mkdtempSync(join(tmpdir(), "jev-revoked-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    let config = parseHerdConfig({ sessionDir: root, private: { enabled: true, primary: "local", fallback: "trusted" }, workers: {
+      local: { model: "local/test", thinking: "medium" }, trusted: { model: "remote/test", thinking: "high" },
+    } });
+    createRun(root, "revoked", undefined, runScope);
+    let dispatch: ((signal: AbortSignal) => Promise<unknown>) | undefined;
+    const runtime = { runScope, getConfig: () => config, state: createHerdState(), herdr: () => ({}),
+      queue: { list: () => [], enqueue: (input: { run: typeof dispatch }) => { dispatch = input.run; return { status: "queued" }; } },
+      modelProbe: () => false,
+      modelRegistry: { find: (provider: string, id: string) => ({ provider, id, reasoning: true }) },
+    } as unknown as HerdRuntime;
+    const admitted = await executeHerd(runtime, { action: "spawn", private: true, task: "Synthetic", output: "report.md" });
+    assert.equal(admitted.details.worker, "trusted");
+    config = structuredClone(config);
+    if (revoked === "disabled") config.private.enabled = false;
+    if (revoked === "fallback") config.private.allowHostedFallback = false;
+    if (revoked === "worker") config.private = { enabled: true, workers: ["local"] };
+    if (revoked === "model") config.workers.trusted!.model = "remote/changed";
+    await assert.rejects(dispatch!(new AbortController().signal), /private|authorized|different models/i);
+    assert.equal(runtime.state.jobs[String(admitted.details.jobId)]!.paneId, "");
+    assert.equal(Object.keys(runtime.state.jobs).length, 1, "denial never replays on another worker");
+    assert.equal(runtime.state.mailboxes.size, 0);
+  });
+}
 
 it("masked placeholders and incidental tokens admit publicly even with private execution disabled", async t => {
   const root = mkdtempSync(join(tmpdir(), "jev-private-floor-"));
@@ -130,7 +222,7 @@ it("awaited routing admits once, rechecks output/config/cancel, and never writes
     findOfType: () => ({ provider: "typesafe", id: "jev-latest" }),
     classify: async () => { calls++; await new Promise<void>(r => releases.push(r)); return { stopReason: "stop", answers: { preference: preferenceAnswer(["local", "sol"]), sensitive: { type: "bool", probability: 0.01 }, worker: { type: "choice", choice: "sol", confidence: 0.99, probabilities: { local: 0.01, sol: 0.99 } } } }; },
   } };
-  const runtime = { runScope, getConfig: () => config, queue, state: createHerdState(), herdr: () => ({}), localLock: createLocalStreamLock(1), router: createJevRouter(), routingContext: ctx,
+  const runtime = { runScope, getConfig: () => config, queue, state: createHerdState(), herdr: () => ({}), localLock: createLocalStreamLock(1), monitor: { activeCount: () => 0 }, router: createJevRouter(), routingContext: ctx,
     modelProbe: () => true,
     modelRegistry: { find: (provider: string, id: string) => ({ provider, id, reasoning: true }) },
   } as unknown as HerdRuntime;

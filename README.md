@@ -1,8 +1,16 @@
 # Herdr + Jev
 
-Herdr + Jev is a Pi extension that delegates coding tasks to local or hosted workers in Ovis/Herdr tabs.
+![Two workers edit separate paths; their review waits until the parent accepts both reports.](assets/readme/hero.svg)
 
-Even when the worker runs locally, the hosted Jev classifier receives a filtered task description. Redaction can miss secrets and personal information. Read the [privacy limits](#privacy-read-this-first) before using confidential data.
+Give separate parts of a coding task to workers without leaving your main Pi conversation. Each worker gets a background Herdr/Ovis tab and a report to return. You can watch both workers, check the changes, and decide when a dependent review may start.
+
+Quick install (Node 22.19+, Pi 1.8.0+ and the Ovis plugin; use **Pi 1.10.0+** for the bundled GPT-6.3 Astra model):
+
+```sh
+pi install git:github.com/itc-steve/pi-herdr-jev@v0.0.4
+```
+
+**Upgrading?** v0.0.4 does not rewrite `herd.json`. [Review your worker and private fallback settings](#4-configure-herd) to adopt the new defaults.
 
 ## What the pieces do
 
@@ -11,16 +19,21 @@ Even when the worker runs locally, the hosted Jev classifier receives a filtered
 | [Pi](https://pi.dev/) | Runs your main coding conversation and the workers. |
 | [Herdr](https://herdr.dev/) + [Ovis plugin](https://github.com/devswha/ovis) | Provides terminals and the interface for watching them. Use Ovis **with Herdr**, not its separate standalone terminal runtime. |
 | Herd (`herd` tool) | Starts workers, queues jobs, reserves edit paths and collects reports. |
-| Jev | TypeSafe's **hosted** classifier; picks a configured worker for each new job. |
+| Jev | TypeSafe's **hosted** classifier; checks sensitivity and picks among public profiles for jobs not marked private. |
 | `herdr` tool | Inspects and controls existing terminals; it does not assign worker jobs. |
 
 Workers open in background tabs. Public and private jobs use the parent’s Pi profile, including its extensions, MCP servers and deferred tool discovery. Herd preserves the parent CLI’s tool filters and explicit extensions, then selects the parent’s active tools among those registered in the worker. Each worker starts a fresh session: deferred tools remain discoverable, project settings and trust follow its working directory, and tools created only in the parent’s memory cannot be copied. Your main model stays unchanged.
 
+## How a task moves
+
+![Spawn → report → verify and accept → dependent job eligible.](assets/readme/workflow.svg)
+
+A writer declares its edit paths in `owns=` and returns a report at `output=`. Completion alone does not release an `after=` dependency. The parent reads the report, checks the changes, then accepts the job. Other dependencies, edit paths or occupied seats may still keep the next job queued.
+
 ## Privacy: read this first
 
-- **Local execution is not an entirely local workflow.** Every new job, including `private=true`, goes through hosted Jev. It receives filtered task text, the first and latest user context (including the latest confirmed `ask_user` answer), and catalog information such as profile names, model IDs, thinking levels and descriptions. Unknown secrets and personal information may survive filtering. Keep values out of prompts; give a private worker safe file references instead.
-- `private.workers` is your explicit trust list. Use `["local"]` for local-only **private execution**. A hosted worker added to that list can receive originals when local is unavailable. The name `local` is a trust declaration, not proof that its configured endpoint is local.
-- **The shipped defaults enable hosted private fallback:** if local is unavailable, DeepSeek Flash via OpenRouter can receive original private tasks. Set `private.workers` to `["local"]` before using private data if you do not want that. Hosted fallback is **not local privacy**, and Herd does not enable or verify zero-data-retention (ZDR) settings. OpenRouter settings do not cover TypeSafe Jev or unrelated services.
+- **Explicit private jobs bypass Jev.** Herd checks the configured primary without sending the task or conversation to a classifier. On *other* spawns, hosted Jev receives filtered task text, first/latest user context (including the latest confirmed `ask_user` answer), and public profile descriptions. This happens before Jev can flag sensitive work. Give private workers file references; don’t put originals in chat.
+- **Private hosted fallback is off in new configs.** The shipped `private.allowHostedFallback: false` makes private jobs queue when Qwen is healthy but busy, and blocks private dispatch when it is unavailable. DeepSeek Flash via OpenRouter remains a public overflow profile. Explicitly set `private.allowHostedFallback: true` to let it receive original private tasks. Existing configs omitting this field keep their prior behavior and are never rewritten. The name `local` is a trust declaration, not proof that its endpoint is local. Hosted fallback is **not local privacy**; Herd does not enable or verify zero-data-retention (ZDR). OpenRouter settings do not cover TypeSafe Jev or unrelated services.
 - Redaction covers recognized patterns in supported text/context hooks, not every possible secret, image, encoding, shell stream or extension. Raw session files and logs may still contain sensitive data. A redaction marker is not proof of containment.
 - **A placeholder is not a routing instruction.** If you request private execution, or Jev cannot confidently rule out a need for confidential originals, Herd uses only trusted workers. Otherwise, Jev selects by task fit or your stated worker preference.
 - Private routing trusts the **worker**, not every MCP service it can call. Do not send private inputs to unapproved services. Workers have tools and filesystem/network access. Edit-path reservations and private-worker restrictions are **not a sandbox**. Review reports and changes before accepting them; protect local run/session files too.
@@ -32,48 +45,43 @@ See [redaction coverage and known gaps](docs/redaction-coverage.md). Do not use 
 ### 1. Install the prerequisites
 
 - Linux with Wayland, or native Windows 11. These are the intended environments, not a promise of support for every desktop or OS.
-- Node.js **22.19.0+**, Git, and **Pi 1.8.0+ installed under Node**. Use the latest stable Pi for development.
+- Node.js **22.19.0+**, Git, and **Pi installed under Node**. The extension supports Pi 1.8.0+, but Pi 1.10.0 is the first release to bundle `openai-codex/gpt-6.3-astra`. Check availability with `pi --list-models gpt-6.3-astra`.
 - Herdr with the [Ovis plugin installed and running](https://github.com/devswha/ovis#install).
 - TypeSafe access for `typesafe/jev-latest`, a local OpenAI-compatible model server, and authentication for any cloud workers you want.
 
-The examples use a local Bonsai server for `Ternary-Bonsai-2.5-27B` at thinking `xhigh`. The model server is not bundled. The model server may run on another machine you trust; size its hardware for your chosen model. Windows shell-based unit tests also need Git for Windows.
+The examples use SGLang serving `RadixArk/Qwen4-35B-A3B-NVFP4` at thinking `xhigh`. The model server is not bundled. The model server may run on another machine you trust; size its hardware for your chosen model. Windows shell-based unit tests also need Git for Windows.
 
 **Windows limitation:** Ovis 0.5.16's Pi question bridge explicitly skips Windows. Use the Pi terminal question UI there; core terminal/named-pipe support is separate. Full Windows desktop parity has not been verified.
 
 ### 2. Get the extension
 
-From the root of your checkout, install the dependencies:
-
-```sh
-npm ci --ignore-scripts
-```
-
-Open a terminal in Ovis/Herdr and try it from this directory:
-
-```sh
-pi -e .
-```
-
-From another project, pass the checkout's absolute path instead. For a persistent install, use `pi install /absolute/path/to/pi-herdr-jev` (a quoted Windows path works too), then start a fresh Pi session. Load only **one** extension providing `herd`, `herdr` and `ask_user`; disable competing packages first.
+Install dependencies with `npm ci --ignore-scripts`, then load the extension with `pi -e .` from the checkout. From another project, pass the checkout's absolute path instead. For a persistent install, use `pi install /absolute/path/to/pi-herdr-jev` (a quoted Windows path works too), then start a fresh Pi session. Load only **one** extension providing `herd`, `herdr` and `ask_user`; disable competing packages first.
 
 ### 3. Configure Pi's models and credentials
 
 Use Pi's `/login` for supported providers. Configure TypeSafe through Pi's provider authentication or `TYPESAFE_API_KEY` in the environment that starts Pi. Keep real credentials out of this repository and out of `herd.json`.
 
-Register your local endpoint in Pi's `models.json`. This minimal **illustrative** entry uses the current `bonsai/Ternary-Bonsai-2.5-27B` profile. Replace the example endpoint with your server's address; `Ternary-Bonsai-2.5-27B` must match its served model ID. `xhigh` has to be mapped or Pi clamps it to `high`. Merge this with any existing configuration:
+Register your local endpoint in Pi's `models.json`. This minimal **illustrative** entry uses the current `sglang/RadixArk/Qwen4-35B-A3B-NVFP4` profile. Replace the example endpoint with your server's address; `RadixArk/Qwen4-35B-A3B-NVFP4` must match its served model ID. `xhigh` has to be mapped or Pi clamps it to `high`. Merge it with any existing configuration:
+
+<details>
+<summary>Complete models.json example — SGLang endpoint serving RadixArk/Qwen4-35B-A3B-NVFP4 at thinking xhigh</summary>
 
 ```json
 {
   "providers": {
-    "bonsai": {
+    "sglang": {
       "baseUrl": "http://localhost:8080/v1",
       "api": "openai-completions",
       "apiKey": "dummy",
       "models": [{
-        "id": "Ternary-Bonsai-2.5-27B",
+        "id": "RadixArk/Qwen4-35B-A3B-NVFP4",
         "reasoning": true,
-        "thinkingLevelMap": { "minimal": null, "low": null, "medium": "medium", "high": null, "xhigh": "xhigh", "max": null },
+        "thinkingLevelMap": { "off": "off", "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": "xhigh", "max": null },
         "compat": {
+          "supportsDeveloperRole": false,
+          "supportsReasoningEffort": true,
+          "requiresReasoningContentOnAssistantMessages": true,
+          "maxTokensField": "max_tokens",
           "thinkingFormat": "chat-template",
           "chatTemplateKwargs": {
             "enable_thinking": { "$var": "thinking.enabled" },
@@ -87,6 +95,8 @@ Register your local endpoint in Pi's `models.json`. This minimal **illustrative*
 }
 ```
 
+</details>
+
 The placeholder key is only for a server that does not require authentication. Set model capabilities/context limits for your server as described in [Pi's model configuration](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md).
 
 ### 4. Configure Herd
@@ -98,58 +108,74 @@ Both files live in the active Pi agent directory. These are the default location
 | Model endpoints | `~/.pi/agent/models.json` | `%USERPROFILE%\.pi\agent\models.json` |
 | Worker catalog | `~/.pi/agent/herd.json` | `%USERPROFILE%\.pi\agent\herd.json` |
 
-Back up an existing `herd.json` before editing. This subset of the shipped catalog uses local Bonsai at xhigh first for private work, hosted DeepSeek Flash/high as the fallback, and Astra 6.2/xhigh for the strongest public profile. The model IDs must be registered and usable in your Pi installation:
+Back up an existing `herd.json` before editing. To adopt the new Codex profiles without changing your privacy settings, replace only the Codex entries under `workers`. Both use **GPT-6.3 Astra** and share a limit of four concurrent jobs: `astra_medium` for routine work and `astra` for xhigh reasoning. Local Qwen4 remains the private primary. DeepSeek Flash is the public fallback; new configs disable hosted private fallback.
+
+<details>
+<summary>herd.json example — local Qwen4, DeepSeek fallback, Astra 6.3 medium and xhigh</summary>
 
 ```json
 {
   "workers": {
     "local": {
-      "model": "bonsai/Ternary-Bonsai-2.5-27B",
+      "model": "sglang/RadixArk/Qwen4-35B-A3B-NVFP4",
       "thinking": "xhigh",
-      "maxConcurrent": 1,
-      "description": "Small bounded tasks and private file inspection; return sanitized findings."
+      "maxConcurrent": 2,
+      "preflight": true,
+      "description": "The task is a lookup, extraction, format, rename, or exact one-file edit the parent already specified. No design, implementation, debugging, tests, review, or research."
     },
     "deepseek": {
       "model": "openrouter/deepseek/deepseek-v4.1-flash",
       "thinking": "high",
-      "description": "Independent review and analysis."
+      "maxConcurrent": 2,
+      "group": "openrouter",
+      "description": "Public fallback only; private fallback requires explicit allowHostedFallback opt-in."
+    },
+    "astra_medium": {
+      "model": "openai-codex/gpt-6.3-astra",
+      "thinking": "medium",
+      "maxConcurrent": 4,
+      "group": "codex",
+      "description": "Research, source comparison, documentation, routine implementation, refactoring, tests and review when the approach is clear."
     },
     "astra": {
-      "model": "openai-codex/gpt-6.2-astra",
+      "model": "openai-codex/gpt-6.3-astra",
       "thinking": "xhigh",
-      "description": "Complex architecture and cross-system decisions."
+      "maxConcurrent": 4,
+      "group": "codex",
+      "description": "Debug a subtle bug or race with an unresolved root cause, review a high-risk change, or decide between competing designs across systems."
     }
   },
-  "private": { "enabled": true, "workers": ["local", "deepseek"] }
+  "private": { "enabled": true, "primary": "local", "fallback": "deepseek", "allowHostedFallback": false }
 }
 ```
 
-Use `provider/model-id` exactly. `thinking` must be supported by Pi; workers sharing a `group` share concurrency capacity. Jev chooses among these profiles; it does not change your main conversation model.
+</details>
 
-[`herd.json.example`](herd.json.example) shows the full worker catalog and trust order used when no `herd.json` exists. Existing files are not migrated: an omitted `private` section in an existing file still disables private dispatch. Review your provider’s retention policy before using hosted fallback; Herd does not verify it.
+Use `provider/model-id` exactly. `thinking` must be supported by Pi; workers sharing a `group` share concurrency capacity. Qwen remains a public task-fit choice. The fallback is not in Jev’s catalog or preference choices; a review description or user preference cannot select it directly. Routing does not change your main conversation model.
 
-The local availability check requests `/models` without credentials and requires an exact model-ID match. A protected model-list endpoint is treated as unavailable. With only `local` trusted, an outage blocks private work; a busy local worker queues it. Started jobs are never automatically replayed elsewhere.
+[`herd.json.example`](herd.json.example) shows the full worker catalog and trust order used when no `herd.json` exists. Existing files are not rewritten. An omitted `private` section disables private dispatch. Legacy `private.workers` lists still work in order, without capacity overflow. Existing `primary`/`fallback` configs omitting `allowHostedFallback` also retain hosted private failover and capacity overflow. New configs explicitly set the boolean `allowHostedFallback: false`; set it to `true` only after authorizing private originals at that provider. To migrate a legacy list, replace it with `primary`, `fallback`, and `allowHostedFallback`; don’t combine the forms. Review your provider’s retention policy before opting in; Herd does not verify it.
+
+The local availability check requests `/models` without credentials and requires an exact model-ID match. A protected model-list endpoint is treated as unavailable. Herd checks capacity at admission. Public jobs routed to a busy primary overflow to its registered fallback; if that fallback is full, they queue there. Private jobs do the same only when `allowHostedFallback` is true (or omitted in an existing config). With `false`, explicit-private and inferred-sensitive jobs queue on a healthy busy primary and block when it is offline; no private originals are dispatched to the fallback. Lane and dependency waits alone do not trigger overflow. Without a usable fallback, a healthy primary queues work and an unavailable private primary blocks it. Herd checks the admitted worker and model against current private permissions again before sending a queued task or follow-up. Revoking access blocks the next send; it cannot recall what a provider has already received. Jobs are never automatically replayed elsewhere.
 
 ## Everyday use
 
-Describe the task; you don't need to name a model or declare ordinary work public. With the example catalog, reading a cell is a local lookup; tracing a rounding mismatch needs a reasoning worker. If you do want a particular worker or effort, say so in chat, not in a `worker=` tool argument. For example: **“Use Astra xhigh or the smartest model; this is public sample code.”** Jev answers two separate questions: which profile the user wants, and which fits the workload. For public jobs, the user’s choice wins, even for a trivial lookup. “Smartest” uses the highest available configured thinking tier as the catalog signal, not a model benchmark. An applicable later user instruction supersedes the first. Only first/latest user context is sent; repeat a middle-turn instruction if it has since been displaced. A public-data declaration informs classification but does not override `private=true` or a sensitive/uncertain result; a redaction marker alone is not a sensitive classification.
+Describe the task. For public jobs, Jev picks by task fit unless you request a worker or effort in chat. For example: **“Use Astra 6.3 medium for the implementation and Astra 6.3 xhigh for the review.”** A request for the “smartest” worker means the highest configured effort tier, not a benchmark. Jev receives the first and latest user context; a later applicable instruction wins, so repeat a preference from an intervening turn if it matters. Neither a model preference nor a public-data declaration overrides the privacy rules.
 
-Pi uses these **tool actions**, not shell commands:
+Pi uses these **tool actions** with their real parameters, not shell commands:
 
 ```text
-herd run create name=example goal="A bounded change"
-herd spawn task="Implement the fix and its test" owns=src/file.ts,test/file.test.ts output=implementation.md
-herd spawn task="Review the finished change; report only" after=<job-id> output=review.md
-herd status
-herd accept jobId=<job-id>
+herd action=run runAction=create name=example goal="A bounded change"
+herd action=spawn task="Implement the fix and its test" owns=src/file.ts,test/file.test.ts output=implementation.md
+herd action=spawn task="Review the finished change; report only" after=<job-id> output=review.md
+herd action=status
+herd action=accept jobId=<job-id>
 ```
 
-- Declare `owns` for edits; no ownership means report-only. Parent edits must respect the same reservations.
-- Read the report and check its evidence before `accept`. Dependent jobs wait for acceptance, not merely completion.
+- Declare `owns` for edits; no ownership means report-only. Parent edits must respect the same reservations. The lanes guard the built-in edit/write tools only — not a worker's shell, MCP tools or other filesystem access.
+- For a public writer in a supported Git working tree, the completion notice and `herd collect` include a **local review patch**. Open it locally to compare the owned files at worker start and finish, even if those files already had uncommitted edits. This is a time window, not proof of authorship. Private and report-only jobs produce no patch. Native Windows does not generate patches because owner-only ACLs are not verified. On supported systems, the patch stays in an owner-only temporary directory until you or the OS removes it. Binary, large, ignored, or potentially sensitive inputs can be omitted. An empty or unavailable patch is not proof nothing changed; check the report and actual changes before `accept`.
 - For private work, use `private=true` with a narrow task and safe path references. Only sanitized findings should come back to the parent.
-- A wait timeout does not cancel work. Finish or abort jobs before reloading Pi: active queues are session-local, not restored from history.
-- Run history defaults to `herd/` inside the active Pi profile; an explicit `sessionDir` still wins. Do not commit raw reports or sessions.
-- Pi 1.7 terminal resume restores a conversation, not Herd’s queue or worker policy. Managed workers suppress OSC 7577 auto-resume; don’t restart them manually from Pi’s printed resume command. Finish or abort jobs before restarting.
+- A wait timeout does not cancel work. Finish or abort jobs before reloading Pi: terminal resume restores a conversation, not Herd’s queue or worker policy. Managed workers suppress OSC 7577 auto-resume; do not restart them manually from Pi’s printed command.
+- Run history defaults to `herd/` inside the active Pi profile; an explicit `sessionDir` takes precedence. Do not commit raw reports or sessions.
 
 Slash shortcuts are `/herd help`, `/herd status` and `/herd abort`. See the [Herd skill](skills/herd/SKILL.md) for detailed lifecycle rules.
 
@@ -157,7 +183,7 @@ Slash shortcuts are `/herd help`, `/herd status` and `/herd abort`. See the [Her
 
 Pi must be launched inside a real connected terminal. Core/Ovis supplies `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` (or `HC_SOCKET`); Herdr TUI uses `HERDR_ENV=1` and `HERDR_PANE_ID`. **Do not invent these values.** `HC_SESSION` alone is insufficient.
 
-After an Ovis/Herdr/Pi update, repeat the harmless worker check above. Check the Ovis Pi integration/launcher as well as this extension: updating one component does not validate the others. If the injected bridge is stale, back it up outside Pi's extensions directory and use the active Ovis release's `scripts/install-pi-integration.ts` installer, not a handwritten patch. Start a fresh Pi session after workers finish if an existing session still has old integration code loaded. Do not restart the desktop or close unrelated terminals just to test it.
+After an Ovis/Herdr/Pi update, re-check `/herd status` and run one simple public worker task. Check the Ovis Pi integration/launcher as well as this extension: updating one component does not validate the others. If the injected bridge is stale, back it up outside Pi's extensions directory and use the active Ovis release's `scripts/install-pi-integration.ts` installer, not a handwritten patch. Start a fresh Pi session after workers finish if an existing session still has old integration code loaded. Do not restart the desktop or close unrelated terminals just to test it.
 
 | Symptom | Check |
 | --- | --- |
@@ -179,9 +205,21 @@ npm pack --dry-run --ignore-scripts
 
 `test:latest` updates this checkout’s development dependencies (including Pi’s npm `latest` release), then typechecks and runs the suite. It updates `package-lock.json`, not your global Pi installation. To reproduce the recorded release instead, use `npm ci --ignore-scripts`, `npm run typecheck`, and `npm test`.
 
+For a release check with two real writers and an acceptance-gated reviewer, follow the [opt-in live smoke procedure](docs/release-smoke.md) from a source checkout. It may use paid providers and does not run in `npm test`.
+
 The default suite uses synthetic routing/terminal boundaries. For the actual Ovis ask bridge, set `OVIS_CHECKOUT` to a matching read-only Ovis source checkout and rerun the tests. That is still not a visual desktop test.
 
 See [Windows checks](WINDOWS-DEVELOPMENT.md) for platform verification, and [CHANGELOG](CHANGELOG.md) for changes. Native Windows live operation and privacy guarantees must not be inferred from passing Linux tests.
+
+## Deeper docs
+
+- [Herd skill](skills/herd/SKILL.md) — full lifecycle rules for the `herd` tool actions, queues and workers.
+- [Herdr skill](skills/herdr/SKILL.md) — inspecting and controlling existing Herdr/Ovis terminals.
+- [Redaction coverage and trust boundary](docs/redaction-coverage.md) — what masking covers and the known gaps.
+- [Windows development checks](WINDOWS-DEVELOPMENT.md) — platform verification on native Windows.
+- [Changelog](CHANGELOG.md) — fork changes and release history.
+- [`herd.json.example`](herd.json.example) — the full worker catalog and trust order used when no `herd.json` exists.
+- [Pi model configuration](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md) — registering endpoints, capabilities and context limits.
 
 ## License and credits
 

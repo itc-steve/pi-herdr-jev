@@ -16,7 +16,7 @@ import type {
 
 const DEFAULT_MAX_MODEL_CONCURRENT = 2;
 const DEFAULT_TIMEOUT_MS = 600_000;
-const DEFAULT_LOCAL_MODEL = "bonsai/Ternary-Bonsai-2.5-27B";
+const DEFAULT_LOCAL_MODEL = "sglang/RadixArk/Qwen4-35B-A3B-NVFP4";
 
 const DO_ALIASES = new Set(["do"]);
 const THINK_ALIASES = new Set([
@@ -110,7 +110,7 @@ function normalizeLocal(raw: unknown): LocalConfig {
   };
 }
 
-function normalizePrivate(raw: unknown): PrivateConfig {
+function normalizePrivate(raw: unknown, catalog: Record<string, WorkerConfig>): PrivateConfig {
   const obj = raw && typeof raw === "object" && !Array.isArray(raw)
     ? (raw as Record<string, unknown>)
     : undefined;
@@ -121,11 +121,24 @@ function normalizePrivate(raw: unknown): PrivateConfig {
   if (enabled !== undefined && typeof enabled !== "boolean") {
     throw new Error("herd.json private.enabled must be a boolean");
   }
-  const workers = obj?.workers === undefined ? ["local"] : obj.workers;
+  const allowHostedFallback = obj?.allowHostedFallback;
+  if (allowHostedFallback !== undefined && typeof allowHostedFallback !== "boolean") throw new Error("herd.json private.allowHostedFallback must be a boolean");
+  const policy = allowHostedFallback === undefined ? {} : { allowHostedFallback };
+  if (obj?.workers === undefined) {
+    const { primary, fallback } = obj ?? {};
+    if (primary === undefined && fallback === undefined) return { enabled: enabled === true, primary: "local", ...policy };
+    if (typeof primary !== "string" || !Object.hasOwn(catalog, primary)) throw new Error("herd.json private.primary must name a configured worker");
+    if (fallback === undefined) return { enabled: enabled === true, primary, ...policy };
+    if (typeof fallback !== "string" || !Object.hasOwn(catalog, fallback) || fallback === primary || fallback === "local") throw new Error("herd.json private.fallback must name a distinct configured non-local worker");
+    return { enabled: enabled === true, primary, fallback, ...policy };
+  }
+  if (obj.primary !== undefined || obj.fallback !== undefined || allowHostedFallback !== undefined) throw new Error("herd.json private.workers cannot be combined with private.primary, private.fallback or private.allowHostedFallback");
+  const workers = obj.workers;
   if (!Array.isArray(workers) || !workers.length || workers.some((name) => typeof name !== "string" || !/^[a-z][a-z0-9_-]*$/.test(name)) || new Set(workers).size !== workers.length) {
     throw new Error("herd.json private.workers must be a nonempty array of unique worker names");
   }
   if (workers.indexOf("local") > 0) throw new Error("herd.json private.workers must put local first");
+  if (workers.some(name => !Object.hasOwn(catalog, name))) throw new Error("herd.json private.workers must name configured workers");
   return { enabled: enabled === true, workers: [...workers] };
 }
 
@@ -248,12 +261,8 @@ export function parseHerdConfig(raw: unknown): HerdConfig {
     (e) => !(local.enabled && e.model === local.model),
   );
   const think = foldThink(obj, local.model);
-  const privateConfig = normalizePrivate(obj.private);
   const workers = normalizeWorkers(obj.workers, local, maxModelConcurrent, [...doModels, ...think]);
-  const explicitPrivateWorkers = (obj.private as Record<string, unknown> | undefined)?.workers;
-  if (explicitPrivateWorkers !== undefined && privateConfig.workers!.some((name) => !Object.hasOwn(workers, name))) {
-    throw new Error("herd.json private.workers must name configured workers");
-  }
+  const privateConfig = normalizePrivate(obj.private, workers);
   if (obj.workers != null) {
     const worker = workers.local;
     local.enabled = !!worker;
@@ -314,13 +323,11 @@ export function defaultConfigObject(): Record<string, unknown> {
   return {
     workers: {
       local: { model: DEFAULT_LOCAL_MODEL, thinking: "xhigh", maxConcurrent: 2, preflight: true, description: "The task is a lookup, extraction, format, rename, or exact one-file edit the parent already specified. No design, implementation, debugging, tests, review, or research." },
-      deepseek: { model: "openrouter/deepseek/deepseek-v4.1-flash", thinking: "high", maxConcurrent: 2, group: "openrouter", description: "The task is an independent review of a finished analysis or report. Not a code patch, first-pass implementation, research writing, or mechanical lookup. Trusted for the same secrets and original confidential values as local." },
-      terra: { model: "openai-codex/gpt-6.1-terra", thinking: "medium", maxConcurrent: 4, group: "codex", description: "The task is research, source comparison, or writing a spec or doc. No implementation, debugging, or tests." },
-      sol: { model: "openai-codex/gpt-6.1-sol", thinking: "medium", maxConcurrent: 4, group: "codex", description: "The task is to implement, fix, refactor, or test code and the approach is clear enough to ship. Not a bug, race, or patch that is still wrong after a normal reading, not mechanical lookups, not parent-specified one-file edits, not research-only writing, and not open architecture." },
-      sol_high: { model: "openai-codex/gpt-6.1-sol", thinking: "high", maxConcurrent: 4, group: "codex", description: "The task is a bug, race, or patch that is still wrong after a normal reading, including a security fix of code that does not need original secrets. Not ordinary features, tests-only work, or undecided architecture." },
-      astra: { model: "openai-codex/gpt-6.2-astra", thinking: "xhigh", maxConcurrent: 4, group: "codex", description: "The task is an undecided approach, an unresolved root cause, or a high-consequence decision that crosses systems. Not routine implementation, tests, or first-pass coding." },
+      deepseek: { model: "openrouter/deepseek/deepseek-v4.1-flash", thinking: "high", maxConcurrent: 2, group: "openrouter", description: "Public fallback only; private fallback requires explicit allowHostedFallback opt-in." },
+      astra_medium: { model: "openai-codex/gpt-6.3-astra", thinking: "medium", maxConcurrent: 4, group: "codex", description: "Research, source comparison, documentation, routine implementation, refactoring, tests and review when the approach is clear." },
+      astra: { model: "openai-codex/gpt-6.3-astra", thinking: "xhigh", maxConcurrent: 4, group: "codex", description: "Debug a subtle bug or race with an unresolved root cause, review a high-risk change, or decide between competing designs across systems." },
     },
-    private: { enabled: true, workers: ["local", "deepseek"] },
+    private: { enabled: true, primary: "local", fallback: "deepseek", allowHostedFallback: false },
     defaults: {
       timeoutMs: DEFAULT_TIMEOUT_MS,
       requireOutput: true,

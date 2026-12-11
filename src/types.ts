@@ -34,7 +34,12 @@ export interface LocalConfig {
 
 export interface PrivateConfig {
   enabled: boolean;
-  /** Ordered explicit trust allowlist; omitted means local only. */
+  primary?: string;
+  /** Fallback-only worker for public overflow and optional private failover. */
+  fallback?: string;
+  /** False blocks private fallback; omission preserves existing installations. */
+  allowHostedFallback?: boolean;
+  /** Legacy ordered trust list: no overflow when the primary is healthy. */
   workers?: string[];
 }
 
@@ -77,7 +82,7 @@ export interface RoutingReceipt {
   worker: string;
   reason: "user-override" | "explicit-private" | "sensitive" | "jev-selection" | "offline-local-trusted-fallback";
   localAvailable: boolean;
-  fallback: "trusted" | "none";
+  fallback: "trusted" | "capacity" | "none";
 }
 
 export interface ManagedJob {

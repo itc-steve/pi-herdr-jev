@@ -5,6 +5,7 @@ import {
   CompetingPackageError,
 } from "./src/conflict.ts";
 import { loadHerdConfig } from "./src/config.ts";
+import { privateWorkerNames } from "./src/workers.ts";
 import {
   createPrivateKeyContinuationTracker,
   isPrivateKeyPath,
@@ -33,6 +34,7 @@ import { createHerdMonitor, type MonitorCompleteEvent } from "./src/herd/monitor
 import { createJobQueue, type JobQueue } from "./src/herd/queue.ts";
 import { bindWorkerMailbox } from "./src/herd/mailbox-worker.ts";
 import { formatHerdResultMessage } from "./src/herd/boot.ts";
+import { finishReviewDiff, reviewDiffPointer } from "./src/herd/review-diff.ts";
 import { appendJournal } from "./src/journal.ts";
 import { createRunScope, jobRunDir } from "./src/runs.ts";
 import { randomUUID } from "node:crypto";
@@ -78,7 +80,7 @@ const ActionEnum = Type.Enum(
   {
     type: "string",
     description:
-      "Jev selects configured workers before admission. Describe the task; no worker/model selection. " +
+      "Jev selects public profiles; explicit private jobs bypass Jev. Describe the task; no worker/model selection. " +
       "Declare owns= for edits, after= for accepted dependencies. Accept verified completed jobs to release dependents.",
   },
 );
@@ -120,7 +122,7 @@ const HerdParams = Type.Object({
 });
 
 const PROMPT_GUIDELINES = [
-  "Use herd spawn with task/owns/after/output/private; Jev selects configured workers on every spawn, preserving configured thinking and honoring user messages (including ask_user answers) within the trusted-private boundary. The user's applicable worker, effort or strongest-model guidance takes precedence over task-fit defaults. Do not invent guidance in task text. Private=true requires trusted private workers and user routing cannot override the privacy boundary. Do not choose workers, models or thinking. Normally omit private; use private=true for explicit user privacy requests or when original confidential values are needed, never because of a masked example. Only trusted private workers may access original confidential values; return sanitized findings. Low confidence does not require clarification: Jev uses its validated best-fit choice. If routing is blocked by invalid responses, unavailable workers or configuration, no job is launched; fix the blocker or use ask_user only when user input is needed.",
+  "Use herd spawn with task/owns/after/output/private; private=true bypasses Jev and uses only workers authorized for private jobs. With new defaults, private jobs wait for a busy local primary and block if it is unavailable. Otherwise Jev considers user messages (including ask_user answers) and public profiles; sensitive work still requires trusted private execution. The user's applicable worker, effort or strongest-model guidance takes precedence over task-fit defaults. Do not invent guidance in task text. Private=true requires trusted private workers and user routing cannot override the privacy boundary. Do not choose workers, models or thinking. Normally omit private; use private=true for explicit user privacy requests or when original confidential values are needed, never because of a masked example. Only trusted private workers may access original confidential values; return sanitized findings. Low confidence does not require clarification: Jev uses its validated best-fit choice. If routing is blocked by invalid responses, unavailable workers or configuration, no job is launched; fix the blocker or use ask_user only when user input is needed.",
   "Queue independent tasks if useful; only configured capacity runs at once. Never spawn filler tasks just to use free seats. Workers cannot delegate; the parent owns task order and acceptance.",
   "Declare owns= for every writing task; without owns a job is report-only. Conflicting writes and reviews wait. Parent must also avoid editing claimed files. Use after= for semantic dependencies, read each completed artifact and verify checks, then accept jobId=. Completion alone is not acceptance.",
   "Use targeted reviews when useful, preferably another provider for independent judgment. Reviews must see stable finished files, not concurrent edits. Private findings must be sanitized before cloud review.",
@@ -214,7 +216,7 @@ export default function (pi: ExtensionAPI) {
 
   function isCloudIdentity(identity: string | undefined): boolean {
     // Unknown/untrusted identity fails closed, including model switches inside a worker.
-    const trustedPrivateSession = privateWorkerSession && (config.private.workers ?? ["local"]).some(name => config.workers[name]?.model === identity && identity !== undefined);
+    const trustedPrivateSession = privateWorkerSession && config.private.enabled && privateWorkerNames(config.private).some(name => config.workers[name]?.model === identity && identity !== undefined);
     return !trustedPrivateSession && (!config.local.enabled || identity !== config.local.model);
   }
 
@@ -309,7 +311,8 @@ export default function (pi: ExtensionAPI) {
       });
 
       if (disposed) return;
-      pendingResults.push(content + (missed ? `\n${missed} undelivered peer note(s). Inspect herd messages run=${h.runId}; resolve blockers without restarting this completed worker.` : "") + (event.status === "done" ? `\nAwaiting parent acceptance: inspect result and checks, then herd accept jobId=${h.jobId}.` : ""));
+      const review = h.private ? "" : reviewDiffPointer(state, h.jobId);
+      pendingResults.push(content + (review ? `\n${review}` : "") + (missed ? `\n${missed} undelivered peer note(s). Inspect herd messages run=${h.runId}; resolve blockers without restarting this completed worker.` : "") + (event.status === "done" ? `\nAwaiting parent acceptance: inspect result and checks, then herd accept jobId=${h.jobId}.` : ""));
       // Deliver promptly: dependencies may be waiting on parent acceptance.
       // Batch only same-tick completions, not the whole queue (which can deadlock).
       if (resultFlushTimer) return;
@@ -338,7 +341,10 @@ export default function (pi: ExtensionAPI) {
     sanitizeReply: sanitizeForCloud,
     onChange: () => refreshSurfaces(),
     onBlocked: (jobId, paneId) => ui.notify(`herd ${jobId} (${paneId}) is waiting for user input`, "warning"),
-    onComplete,
+    onComplete: event => {
+      finishReviewDiff(state, event.job.handle.jobId);
+      return onComplete(event);
+    },
   });
   queue = createJobQueue({
     onChange: () => refreshSurfaces(),
@@ -537,9 +543,9 @@ export default function (pi: ExtensionAPI) {
     name: "herd",
     label: "herd",
     description:
-      "Jev-selected configured workers. Nonblocking queue, write lanes, accepted dependencies, trusted private operations, and run-scoped peer messages.",
+      "Configured public profiles and deterministic private routing. Nonblocking queue, write lanes, accepted dependencies, trusted private operations, and run-scoped peer messages.",
     promptSnippet:
-      "Describe task; declare owns= for edits and after= for dependencies. Jev runs on every spawn, honoring user messages within the trusted-private boundary. Inspect results, then accept. private=true requires trusted private workers; user routing cannot override privacy.",
+      "Describe task; declare owns= for edits and after= for dependencies. Explicit private jobs bypass Jev. Otherwise Jev honors user messages within the trusted-private boundary. Inspect results, then accept. private=true requires trusted private workers; user routing cannot override privacy.",
     promptGuidelines: promptGuidelines,
     renderCall: herdRenderCall,
     renderResult: herdRenderResult,

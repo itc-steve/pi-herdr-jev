@@ -34,7 +34,7 @@ export const ROUTING_SCENARIOS: RoutingScenario[] = [
   { name: "missing local preserves public worker selection", task: "Correct a short public documentation example.", worker: "terra", localConfigured: false, expected: { workers: ["terra"], private: false } },
   { name: "offline local preserves confident public choice", task: "Extract names from a synthetic fixture.", worker: "terra", localAvailable: false, expected: { workers: ["terra"], private: false } },
   { name: "offline local choice uses only trusted fallback", task: "Inspect a synthetic public fixture.", worker: "local", userDirected: true, localAvailable: false, expected: { workers: ["deepseek"], private: false } },
-  { name: "explicit private honors privacy after classification", task: "Count synthetic confidential records without reporting values.", privateRequested: true, expected: privateLocal },
+  { name: "explicit private bypasses classification", task: "Count synthetic confidential records without reporting values.", privateRequested: true, expected: privateLocal },
   { name: "explicit private uses approved fallback when offline", task: "Check a synthetic private fixture and return only status.", privateRequested: true, localAvailable: false, expected: privateFallback },
   { name: "user cloud preference cannot override explicit privacy", task: "Synthetic narrow operation.", privateRequested: true, userDirected: true, expected: privateLocal },
   { name: "user cloud preference cannot override sensitive classification", task: "Read original confidential records and return only counts.", sensitive: 0.99, userDirected: true, expected: privateLocal },

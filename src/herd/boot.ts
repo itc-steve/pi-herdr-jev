@@ -439,7 +439,7 @@ export async function submitTaskToPane(opts: {
   sessionFile?: string;
   watermark?: number;
   signal?: AbortSignal;
-}): Promise<{ nudgedEnter: boolean }> {
+}, beforeSubmit?: () => void): Promise<{ nudgedEnter: boolean }> {
   if (opts.herdr.kind === "core") {
     opts = { ...opts, signal: deadlineSignal(AGENT_READY_SETTLE_MS + POST_SUBMIT_CONFIRM_MS, opts.signal) };
   }
@@ -452,6 +452,8 @@ export async function submitTaskToPane(opts: {
     ? countSessionEntries(opts.sessionFile)
     : 0;
 
+  // The settle wait can outlive the permission that admitted a private job.
+  beforeSubmit?.();
   await opts.herdr.runInPane(opts.paneId, opts.task, opts.signal);
 
   const started = Date.now();

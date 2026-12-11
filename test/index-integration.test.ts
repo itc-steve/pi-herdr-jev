@@ -9,6 +9,7 @@ import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rena
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { HerdRuntime } from "../src/herd/actions.ts";
 import type { CoreClient } from "../src/herdr/core.ts";
@@ -307,6 +308,11 @@ it("Pi 1.5 registrations, policy, renderers, registry, progress and cancelled-pa
     const configFile = join(agentDir, "herd.json");
     const original = readFileSync(configFile, "utf8");
     let booted = false;
+    const work = join(home, "writer-checkout");
+    const tmp = process.env.TMPDIR;
+    mkdirSync(work);
+    execFileSync("git", ["init", "-q", work]);
+    writeFileSync(join(work, "example.txt"), "initial local edits\n");
     let submitted!: () => void, finish!: () => void;
     const submission = new Promise<void>(resolve => { submitted = resolve; });
     const finished = new Promise<void>(resolve => { finish = resolve; });
@@ -330,8 +336,10 @@ it("Pi 1.5 registrations, policy, renderers, registry, progress and cancelled-pa
       return args[0] === "pane" && args[1] === "read" ? "$ " : JSON.stringify({ result });
     };
     try {
-      const spawned = await call({ action: "spawn", task: "Synthetic completion", output: "report.md" });
+      process.env.TMPDIR = home; // Keep the test's human-only patch inside its disposable fixture.
+      const spawned = await call({ action: "spawn", task: "Synthetic completion", cwd: work, owns: "example.txt", output: "report.md" });
       await submission;
+      writeFileSync(join(work, "example.txt"), "synthetic fixture after dispatch\n");
       const next = await call({ action: "run", runAction: "create", name: "different-active" });
       writeFileSync(configFile, JSON.stringify({ ...JSON.parse(original), sessionDir: join(home, "different-storage") }));
       finish();
@@ -344,7 +352,13 @@ it("Pi 1.5 registrations, policy, renderers, registry, progress and cancelled-pa
       assert.deepEqual(journal.map(entry => entry.status), ["ok", "accepted"]);
       assert.ok(journal.every(entry => entry.jobId === spawned.details.jobId));
       assert.equal(readFileSync(join(next.details.runDir as string, "journal.jsonl"), "utf8"), "");
+      await new Promise(resolve => setTimeout(resolve, 10));
+      const notice = sent.find(message => String(message.content).includes(`Herd ${spawned.details.jobId} `));
+      assert.match(String(notice?.content), process.platform === "win32" ? /Local review patch unavailable/ : /Local review patch:/);
+      assert.doesNotMatch(String(notice?.content), /synthetic fixture after dispatch/);
+      assert.doesNotMatch(JSON.stringify(journal), /synthetic fixture after dispatch/);
     } finally {
+      if (tmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = tmp;
       finish(); syntheticTerminal = undefined; writeFileSync(configFile, original);
     }
   });

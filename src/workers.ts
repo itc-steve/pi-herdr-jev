@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { clampThinkingLevel } from "@earendil-works/pi-ai/models";
-import type { HerdConfig, WorkerConfig } from "./types.ts";
+import type { HerdConfig, PrivateConfig, WorkerConfig } from "./types.ts";
 
 type ModelRegistry = Pick<ExtensionContext["modelRegistry"], "find">;
 export const THINKING_LEVELS: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -17,14 +17,19 @@ export function preflightModel(model: string, thinking: string, registry: ModelR
   return clampThinkingLevel(found, thinking as ModelThinkingLevel);
 }
 
-/** Resolve the worker selected by Jev before admission; no second routing pass. */
+export function privateWorkerNames(policy: PrivateConfig): string[] {
+  return policy.workers ?? [policy.primary ?? "local", ...(policy.fallback && policy.allowHostedFallback !== false ? [policy.fallback] : [])];
+}
+
+/** Resolve the worker selected at admission; no second routing pass. */
 export function resolveWorker(config: HerdConfig, opts: {
   worker?: string; model?: string; thinking?: string; private?: boolean;
 }): WorkerConfig & { name: string } {
-  const name = opts.worker?.trim() || (opts.private ? "local" : undefined);
+  const trusted = privateWorkerNames(config.private);
+  const name = opts.worker?.trim() || (opts.private ? trusted[0] : undefined);
   const model = opts.model?.trim();
   if (opts.private && !config.private.enabled) throw new Error('private spawn requires "private": { "enabled": true }');
-  if (opts.private && (!name || !(config.private.workers ?? ["local"]).includes(name))) throw new Error("Private tasks require an explicitly trusted private worker (default: local worker only).");
+  if (opts.private && (!name || !trusted.includes(name))) throw new Error("Private tasks require an explicitly trusted private worker (default: local worker only).");
   if (opts.private && name === "local" && !config.local.enabled) throw new Error("private spawn requires local.enabled=true for the local worker");
   if (name && !config.workers[name]) throw new Error(`Unknown worker '${name}'. Use herd models.`);
   if (name && model && config.workers[name]!.model !== model) throw new Error("worker and model select different models; provide only one.");
@@ -37,16 +42,24 @@ export function resolveWorker(config: HerdConfig, opts: {
   return { name: model!, model: model!, thinking: opts.thinking ?? "medium", local: false, maxConcurrent: peer?.maxConcurrent ?? 1, group: peer?.group ?? provider, description: "Explicit model override" };
 }
 
+/** Revalidate an admitted identity, never select a replacement for a private payload. */
+export function assertPrivateWorkerAuthorized(config: HerdConfig, worker: string | undefined, model: string): void {
+  if (!worker?.trim() || !model?.trim()) throw new Error("Private dispatch requires the admitted worker identity and model; no payload was sent.");
+  resolveWorker(config, { private: true, worker, model });
+}
+
 export function formatWorkers(config: HerdConfig, registry?: ModelRegistry): string {
-  return ["herd workers — Jev selects; configured thinking retained", ...Object.entries(config.workers).map(([name, w]) => {
+  const [primary, ...legacyFallbacks] = privateWorkerNames(config.private);
+  const fallbacks = config.private.fallback ? [config.private.fallback] : legacyFallbacks;
+  return ["herd workers — Jev selects public profiles; configured thinking retained", ...Object.entries(config.workers).map(([name, w]) => {
     let diagnostic = "";
     if (registry) {
       try { diagnostic = ` · registered; effective thinking=${preflightModel(w.model, w.thinking, registry)}`; }
       catch (error) { diagnostic = ` · ${error instanceof Error ? error.message : String(error)}`; }
     }
-    return `${name}: ${w.model}:${w.thinking} · ${w.maxConcurrent} concurrent · group=${w.group}${diagnostic}${(config.private.workers ?? ["local"]).includes(name) ? " · private-eligible" : ""}\n  ${w.description}`;
+    return `${name}: ${w.model}:${w.thinking} · ${w.maxConcurrent} concurrent · group=${w.group}${diagnostic}${name === primary ? " · private primary" : fallbacks.includes(name) ? " · fallback only" : ""}\n  ${w.description}`;
   }),
     registry ? "Model registry checked; authentication and server health not checked." : "Model registry not checked (no registry supplied); effective thinking, authentication and server health not checked.",
-    `private: ${config.private.enabled ? "on" : "off"} · trusted order=${(config.private.workers ?? ["local"]).join(",")} · local health checked before admission; no post-launch replay · queued jobs wait for capacity and accepted dependencies`,
+    `private: ${config.private.enabled ? "on" : "off"} · primary=${primary} · fallback=${fallbacks.join(",") || "none"} · private hosted fallback=${config.private.allowHostedFallback === false ? "disabled (busy queues; offline blocks)" : config.private.fallback ? "allowed" : "legacy ordered trust"} · public capacity overflow=${config.private.fallback ?? "off"} · local health checked before admission; no post-launch replay · queued jobs wait for capacity and accepted dependencies`,
   ].join("\n");
 }

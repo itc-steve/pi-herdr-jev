@@ -1,7 +1,9 @@
 import "./test-env.ts";
 import { it } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { startReviewDiff, finishReviewDiff, reviewDiffPointer } from "../src/herd/review-diff.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { executeHerd, type HerdRuntime } from "../src/herd/actions.ts";
@@ -143,6 +145,80 @@ for (const status of ["completed", "accepted", "failed"] as const) {
   });
 }
 
+function authorizePrivateRuntime(runtime: HerdRuntime) {
+  const previous = runtime.getConfig();
+  const config = { ...previous, private: { enabled: true, primary: "local", fallback: "trusted" },
+    workers: { trusted: { model: "cloud/test", thinking: "off", group: "g", maxConcurrent: 1, description: "Synthetic" } } };
+  runtime.getConfig = () => config;
+  Object.assign(runtime.state.jobs.job!, { private: true, routingReceipt: {
+    worker: "trusted", reason: "explicit-private", localAvailable: false, fallback: "trusted",
+  } });
+  return config;
+}
+
+for (const revoked of ["disabled", "fallback", "worker", "model"] as const) {
+  it(`denied private continuation preserves acceptance and never submits: ${revoked}`, async t => {
+    const { runtime, queue, root, submitted } = await settledRuntime(t);
+    const config = authorizePrivateRuntime(runtime);
+    await executeHerd(runtime, { action: "accept", jobId: "job" });
+    const job = queue.get("job")!, finished = job.finished;
+    const journal = readJournal(join(root, "run"));
+    if (revoked === "disabled") config.private.enabled = false;
+    if (revoked === "fallback") Object.assign(config.private, { allowHostedFallback: false });
+    if (revoked === "worker") config.private.fallback = "another";
+    if (revoked === "model") config.workers.trusted.model = "cloud/changed";
+    await assert.rejects(executeHerd(runtime, { action: "steer", jobId: "job", task: "Synthetic follow-up" }), /private|authorized|different models/i);
+    assert.equal(job.status, "accepted");
+    assert.equal(job.finished, finished);
+    assert.deepEqual(readJournal(join(root, "run")), journal);
+    assert.deepEqual(acceptedJobIds(join(root, "run")), ["job"]);
+    assert.deepEqual(submitted, []);
+    assert.equal(runtime.localLock.inUse(), 0);
+    assert.equal(runtime.monitor.activeCount(), 0);
+  });
+}
+
+it("private continuation rechecks authorization after waiting for a model seat", async t => {
+  const { runtime, queue, submitted } = await settledRuntime(t);
+  const config = authorizePrivateRuntime(runtime);
+  const reserveSlot = runtime.monitor.reserveSlot;
+  runtime.monitor.reserveSlot = async (...args) => {
+    const ticket = await reserveSlot(...args);
+    Object.assign(config.private, { allowHostedFallback: false });
+    return ticket;
+  };
+  await executeHerd(runtime, { action: "steer", jobId: "job", task: "Synthetic follow-up" });
+  await queue.get("job")!.finished;
+  assert.equal(queue.get("job")!.status, "failed");
+  assert.deepEqual(submitted, []);
+  assert.equal(queue.get("job")!.held, false);
+  assert.equal(runtime.monitor.activeCount(), 0);
+});
+
+it("running private steer rechecks current policy at the actual submission boundary", async t => {
+  const { runtime, queue, submitted } = await settledRuntime(t);
+  const config = authorizePrivateRuntime(runtime);
+  queue.get("job")!.status = "running";
+  runtime.state.activeMonitors.add("job");
+  const steered = executeHerd(runtime, { action: "steer", jobId: "job", task: "Synthetic running follow-up" });
+  await new Promise(setImmediate);
+  config.private.enabled = false;
+  await assert.rejects(steered, /private|authorized/i);
+  assert.deepEqual(submitted, []);
+  assert.equal(queue.get("job")!.status, "running", "already-dispatched work remains untouched");
+});
+
+it("legacy trusted private workers can still continue on the admitted model", async t => {
+  const { runtime, queue, submitted } = await settledRuntime(t);
+  authorizePrivateRuntime(runtime);
+  const config = runtime.getConfig();
+  runtime.getConfig = () => ({ ...config, private: { enabled: true, workers: ["trusted"] } });
+  await executeHerd(runtime, { action: "steer", jobId: "job", task: "Synthetic legacy follow-up" });
+  await queue.get("job")!.finished;
+  assert.equal(queue.get("job")!.status, "completed");
+  assert.deepEqual(submitted, ["Synthetic legacy follow-up"]);
+});
+
 it("journal failure leaves acceptance and the settled worker untouched", async (t) => {
   const { runtime, queue, root, submitted } = await settledRuntime(t);
   await executeHerd(runtime, { action: "accept", jobId: "job" });
@@ -256,4 +332,51 @@ it("peer notes still do not restart a finished worker", async (t) => {
   const child = { ...runtime, workerMailbox: { box, jobId: "peer" } };
   const sent = await executeHerd(child, { action: "message", jobId: "job", text: "Too late" });
   assert.equal(sent.details.status, "recipient-finished");
+});
+
+
+it("continuation refreshes its review baseline at dispatch and finishes before releasing its lane", { skip: process.platform === "win32" }, async t => {
+  const { runtime, queue, root, herdr } = await settledRuntime(t);
+  execFileSync("git", ["init", "-q", root]);
+  const path = join(root, "owned");
+  writeFileSync(path, "first window\n");
+  startReviewDiff(runtime.state, "job", { cwd: root, owns: ["owned"], forbid: ["initial-deny"] });
+  writeFileSync(path, "old result\n");
+  finishReviewDiff(runtime.state, "job");
+  const previous = runtime.state.reviewDiffs!.get("job")!;
+  t.after(() => rmSync(previous.artifactDir!, { recursive: true, force: true }));
+  writeFileSync(path, "before continuation\n");
+  runtime.state.jobs.job!.owns = ["owned"];
+  queue.get("job")!.owns = ["owned"];
+  const config = runtime.getConfig();
+  runtime.getConfig = () => ({ ...config, sessionDir: join(root, "run") });
+  const runInPane = herdr.runInPane;
+  herdr.runInPane = async (pane, task) => {
+    assert.equal(queue.get("job")!.held, true);
+    assert.equal(reviewDiffPointer(runtime.state, "job"), "");
+    assert.ok(runtime.state.reviewDiffs!.get("job")!.deniedPaths!.includes(join(root, "initial-deny")));
+    writeFileSync(path, "continuation result\n");
+    await runInPane(pane, task);
+  };
+  const release = runtime.monitor.releaseTicket;
+  let checked = false;
+  runtime.monitor.releaseTicket = ticket => {
+    assert.equal(queue.get("job")!.held, true);
+    assert.ok(runtime.state.reviewDiffs!.get("job")!.patchPath);
+    checked = true;
+    release(ticket);
+  };
+  await executeHerd(runtime, { action: "steer", jobId: "job", task: "Continue" });
+  await queue.get("job")!.finished;
+  assert.equal(queue.get("job")!.status, "completed");
+  assert.equal(checked, true);
+  const current = runtime.state.reviewDiffs!.get("job")!;
+  t.after(() => rmSync(current.artifactDir!, { recursive: true, force: true }));
+  const patch = readFileSync(current.patchPath!, "utf8");
+  assert.match(patch, /-before continuation/);
+  assert.match(patch, /\+continuation result/);
+  assert.doesNotMatch(patch, /first window|old result/);
+  const collected = await executeHerd(runtime, { action: "collect", jobId: "job" });
+  assert.match(collected.text, /Local review patch:/);
+  assert.doesNotMatch(collected.text, /before continuation|continuation result/);
 });

@@ -37,9 +37,10 @@ for (const kind of ["core", "herdr"] as const) {
   it(`${kind}: ordinary steering and already-private follow-ups retain their worker`, async () => {
     const submitted: Array<{ pane: string; task: string }> = [];
     const root = mkdtempSync(join(tmpdir(), "herd-steer-"));
-    const job = { paneId: "t2", sessionFile: join(root, "session.jsonl"), private: false };
+    const model = "synthetic/trusted";
+    const job = { paneId: "t2", sessionFile: join(root, "session.jsonl"), private: false, routingReceipt: { worker: "trusted" }, model };
     const runtime = {
-      getConfig: () => ({ private: { enabled: true } }),
+      getConfig: () => ({ private: { enabled: true, workers: ["trusted"] }, workers: { trusted: { model } } }),
       state: { jobs: { job }, activeMonitors: new Set(["job"]) },
       queue: { get: () => ({ status: "running" }) },
       herdr: () => ({ kind,

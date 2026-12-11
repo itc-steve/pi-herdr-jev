@@ -1,7 +1,7 @@
 {
   "workers": {
     "local": {
-      "model": "bonsai/Ternary-Bonsai-2.5-27B",
+      "model": "sglang/RadixArk/Qwen4-35B-A3B-NVFP4",
       "thinking": "xhigh",
       "maxConcurrent": 2,
       "preflight": true,
@@ -12,40 +12,28 @@
       "thinking": "high",
       "maxConcurrent": 2,
       "group": "openrouter",
-      "description": "The task is an independent review of a finished analysis or report. Not a code patch, first-pass implementation, research writing, or mechanical lookup. Trusted for the same secrets and original confidential values as local."
+      "description": "Public fallback only; private fallback requires explicit allowHostedFallback opt-in."
     },
-    "terra": {
-      "model": "openai-codex/gpt-6.1-terra",
+    "astra_medium": {
+      "model": "openai-codex/gpt-6.3-astra",
       "thinking": "medium",
       "maxConcurrent": 4,
       "group": "codex",
-      "description": "The task is research, source comparison, or writing a spec or doc. No implementation, debugging, or tests."
-    },
-    "sol": {
-      "model": "openai-codex/gpt-6.1-sol",
-      "thinking": "medium",
-      "maxConcurrent": 4,
-      "group": "codex",
-      "description": "The task is to implement, fix, refactor, or test code and the approach is clear enough to ship. Not a bug, race, or patch that is still wrong after a normal reading, not mechanical lookups, not parent-specified one-file edits, not research-only writing, and not open architecture."
-    },
-    "sol_high": {
-      "model": "openai-codex/gpt-6.1-sol",
-      "thinking": "high",
-      "maxConcurrent": 4,
-      "group": "codex",
-      "description": "The task is a bug, race, or patch that is still wrong after a normal reading, including a security fix of code that does not need original secrets. Not ordinary features, tests-only work, or undecided architecture."
+      "description": "Research, source comparison, documentation, routine implementation, refactoring, tests and review when the approach is clear."
     },
     "astra": {
-      "model": "openai-codex/gpt-6.2-astra",
+      "model": "openai-codex/gpt-6.3-astra",
       "thinking": "xhigh",
       "maxConcurrent": 4,
       "group": "codex",
-      "description": "The task is an undecided approach, an unresolved root cause, or a high-consequence decision that crosses systems. Not routine implementation, tests, or first-pass coding."
+      "description": "Debug a subtle bug or race with an unresolved root cause, review a high-risk change, or decide between competing designs across systems."
     }
   },
   "private": {
     "enabled": true,
-    "workers": ["local", "deepseek"]
+    "primary": "local",
+    "fallback": "deepseek",
+    "allowHostedFallback": false
   },
   "defaults": {
     "timeoutMs": 600000,

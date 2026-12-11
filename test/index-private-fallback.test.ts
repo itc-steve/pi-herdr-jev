@@ -14,12 +14,16 @@ it("hosted private bypass is per-job, never a global parent-model exemption, and
   t.after(() => { keys.forEach((key, i) => previous[i] === undefined ? delete process.env[key] : process.env[key] = previous[i]); rmSync(home, { recursive: true, force: true }); });
   process.env[process.platform === "win32" ? "USERPROFILE" : "HOME"] = home;
   const agentDir = join(home, ".pi", "agent"); mkdirSync(agentDir, { recursive: true });
-  writeFileSync(join(agentDir, "herd.json"), JSON.stringify({ private: { enabled: true, workers: ["local", "trusted"] }, workers: {
+  writeFileSync(join(agentDir, "herd.json"), JSON.stringify({ private: { enabled: true, primary: "local", fallback: "trusted" }, workers: {
     local: { model: "vllm/synthetic", thinking: "medium" }, trusted: { model: "openrouter/synthetic", thinking: "low" }, sol: { model: "openai-codex/synthetic", thinking: "medium" },
   } }));
   const { default: register } = await import("../index.ts");
   const synthetic = `ghp_${"X".repeat(36)}`;
-  for (const privateSession of [false, true]) {
+  for (const enabled of [false, true]) for (const allowHostedFallback of [undefined, false, true]) for (const privateSession of [false, true]) {
+    writeFileSync(join(agentDir, "herd.json"), JSON.stringify({ private: { enabled, primary: "local", fallback: "trusted", allowHostedFallback }, workers: {
+      local: { model: "vllm/synthetic", thinking: "medium" }, trusted: { model: "openrouter/synthetic", thinking: "low" }, sol: { model: "openai-codex/synthetic", thinking: "medium" },
+    } }));
+    delete process.env.PI_HERD_WORKER; delete process.env.PI_HERD_PRIVATE;
     if (privateSession) { process.env.PI_HERD_WORKER = "1"; process.env.PI_HERD_PRIVATE = "1"; }
     const handlers = new Map<string, (...args: any[]) => any>();
     register({ on: (name: string, handler: (...args: any[]) => any) => handlers.set(name, handler), registerTool() {}, registerCommand() {}, registerMessageRenderer() {}, sendMessage() {} } as unknown as ExtensionAPI);
@@ -30,7 +34,7 @@ it("hosted private bypass is per-job, never a global parent-model exemption, and
     const wire = { messages: [{ role: "user", content: synthetic }] };
     const payload = await handlers.get("before_provider_request")!({ payload: wire }, trusted);
     const tool = await handlers.get("tool_result")!({ toolName: "read", input: {}, content: [{ type: "text", text: synthetic }] }, trusted);
-    if (privateSession) {
+    if (enabled && privateSession && allowHostedFallback !== false) {
       assert.equal(context, undefined); assert.equal(payload, undefined); assert.equal(tool, undefined);
       assert.equal(wire.messages[0]!.content, synthetic);
       for (const model of [{ provider: "openai-codex", id: "synthetic" }, undefined]) {

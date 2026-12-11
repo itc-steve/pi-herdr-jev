@@ -1,6 +1,6 @@
 {
   "name": "pi-herdr-jev",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Standalone pi-herdr fork with Jev-selected workers, queued tasks, write lanes, and private-local operations.",
   "keywords": [
     "pi-package",
@@ -21,6 +21,7 @@
   "scripts": {
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
+    "test:release-smoke:offline": "node --experimental-strip-types --test test/release-smoke.test.ts",
     "test:latest": "npm update --include=dev --ignore-scripts && npm run typecheck && npm test"
   },
   "files": [
@@ -31,6 +32,7 @@
     "herd.json.example",
     "README.md",
     "docs/redaction-coverage.md",
+    "docs/release-smoke.md",
     "WINDOWS-DEVELOPMENT.md",
     "CHANGELOG.md",
     "LICENSE"

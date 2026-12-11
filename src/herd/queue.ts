@@ -22,6 +22,12 @@ export type QueuedJob = {
   finished: Promise<void>;
 };
 
+export function capacityBlocker(jobs: QueuedJob[], group: string, max: number): string | undefined {
+  const holders = jobs.filter(j => j.held && j.group === group);
+  const cap = Math.min(max, ...holders.map(j => j.maxConcurrent));
+  if (holders.length >= cap) return `Waiting for capacity in group ${group} (${holders.length}/${cap}); held by ${holders.map(j => j.id).join(", ")}.`;
+}
+
 /** A failed stop must not release capacity or write lanes under a live worker. */
 export class JobCleanupError extends Error {}
 
@@ -82,12 +88,8 @@ export function createJobQueue(opts: {
           continue;
         }
         const running = ordered.filter((j) => j.held);
-        const groupJobs = running.filter((j) => j.group === job.group);
-        const cap = Math.min(job.maxConcurrent, ...groupJobs.map((j) => j.maxConcurrent));
-        if (groupJobs.length >= cap) {
-          job.waitReason = `Waiting for capacity in group ${job.group} (${groupJobs.length}/${cap}); held by ${groupJobs.map((j) => j.id).join(", ")}.`;
-          continue;
-        }
+        job.waitReason = capacityBlocker(running, job.group, job.maxConcurrent);
+        if (job.waitReason) continue;
         const owner = running.find((j) => conflicts(job, j));
         if (owner) {
           job.waitReason = `Waiting for ownership/output conflict with ${owner.id} (${owner.status}; reservation held).`;

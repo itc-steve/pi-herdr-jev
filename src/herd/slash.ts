@@ -1,6 +1,6 @@
 import type { HerdActionParams } from "./actions.ts";
 
-export const HERD_SLASH_HELP = `herd — Jev-selected workers, queued tasks
+export const HERD_SLASH_HELP = `herd — public and private workers, queued tasks
 
   /herd help
   /herd status
