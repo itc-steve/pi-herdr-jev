@@ -72,6 +72,9 @@ it("parent steer continues a settled job on its live pane and reuses the session
   assert.deepEqual(submitted, ["Keep going"]);
   assert.equal(queue.get("job")!.status, "completed");
   assert.equal((queue.get("job")!.result as { text?: string })?.text, "continued");
+  const waited = await executeHerd(runtime, { action: "wait", jobId: "job" });
+  assert.match(waited.text, /herd collect jobId=job/);
+  assert.doesNotMatch(waited.text, /output=/);
 });
 
 it("continuation keeps its admitted capacity and background timeout", async (t) => {
@@ -295,7 +298,7 @@ it("a second steer cannot bypass a continuation waiting for its local seat", asy
 
 for (const report of ["updated", "unchanged", "missing"] as const) {
   it(`continuation preserves its output contract: ${report} report`, async (t) => {
-    const { runtime, queue, root, herdr } = await settledRuntime(t);
+    const { runtime, queue, root, herdr, submitted } = await settledRuntime(t);
     const outputPath = join(root, "run", "report.md");
     if (report !== "missing") writeFileSync(outputPath, "old report");
     runtime.state.jobs.job!.outputPath = outputPath;
@@ -309,12 +312,16 @@ for (const report of ["updated", "unchanged", "missing"] as const) {
         if (report === "updated") writeFileSync(outputPath, "new report"); // Same length is still a fresh report.
       },
     }) as never;
-    await executeHerd(runtime, { action: "steer", jobId: "job", task: "Update report" });
+    await executeHerd(runtime, { action: "steer", jobId: "job", task: "G2: verify empty input" });
     await queue.get("job")!.finished;
+    assert.equal(submitted.length, 1);
+    assert.match(submitted[0]!, /same scope and permissions:\nG2: verify empty input/);
+    assert.ok(submitted[0]!.includes(`Update the same sanitized report even if blocked: ${outputPath}`));
     assert.equal(queue.get("job")!.status, report === "updated" ? "completed" : "failed");
     if (report === "updated") {
       const result = queue.get("job")!.result as { text: string; handle: JobHandle };
       assert.equal(result.handle.outputPath, outputPath);
+      assert.equal(result.handle.taskPreview, "G2: verify empty input");
       const pointer = formatHerdResultMessage({ ...result.handle, status: "done", reply: result.text });
       assert.match(pointer, /output: .*report.md/);
       assert.doesNotMatch(pointer, /── reply ──/);

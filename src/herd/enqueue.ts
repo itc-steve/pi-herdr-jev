@@ -8,7 +8,7 @@ import { preflightModel, resolveWorker } from "../workers.ts";
 import { assertLaneAvailable, parsePathList } from "../lanes.ts";
 import { assertOutputName, ensureJobSessionFile, resolveHandoffPath } from "../handoff.ts";
 import { nextJobId, requireActiveOrRef } from "../runs.ts";
-import { shortTabLabel } from "./boot.ts";
+import { reviewHint, shortTabLabel } from "./boot.ts";
 import { assertWorkerLaunchSafe, spawnJob } from "./spawn.ts";
 import { TERMINAL_RUNTIME_REQUIRED } from "../herdr/runtime.ts";
 import { createJevRouter, formatRouting } from "./jev.ts";
@@ -102,10 +102,15 @@ export async function enqueueSpawn(runtime: HerdRuntime, params: HerdActionParam
     if (!finishedInTime) {
       return { text: `${adjustment}Job ${jobId} still ${job.status} after ${params.timeoutMs ?? 600_000}ms; it keeps running in the background. When ready, herd wait jobId=${jobId} with a larger timeoutMs (or omit it for the 10-minute default).\n${routing}${job.waitReason ? `\nwaiting: ${job.waitReason}` : ""}`, details: { jobId, status: job.status, outputPath, ...routingDetails, waitReason: job.waitReason, requestedThinking: selected.thinking, timedOut: true } };
     }
-    return { text: `${adjustment}Job ${jobId}: ${job.status}\n${routing}\n${runtime.sanitizeForCloud?.(job.error ?? "") ?? job.error ?? ""}\n${outputPath ? `output=${outputPath}` : (job.result as { text?: string })?.text ?? ""}`, details: { jobId, status: job.status, outputPath, ...routingDetails, requestedThinking: selected.thinking } };
+    const result = outputPath ? `output=${outputPath}` : (job.result as { text?: string })?.text ?? "";
+    return {
+      text: `${adjustment}Job ${jobId}: ${job.status}\n${routing}\n${runtime.sanitizeForCloud?.(job.error ?? "") ?? job.error ?? ""}\n${result}` +
+        (job.status === "completed" ? `\n${reviewHint(jobId)}` : ""),
+      details: { jobId, status: job.status, outputPath, ...routingDetails, requestedThinking: selected.thinking },
+    };
   }
   return {
-    text: `${adjustment}Queued ${jobId} · ${routing}${job.waitReason ? `\nwaiting: ${job.waitReason}` : ""}\n${owns.length ? `owns=${owns.join(",")}` : "Report-only (no project edits)"}${after.length ? `\nafter=${after.join(",")} (parent acceptance required)` : ""}\n${outputPath ? `output=${outputPath}\n` : ""}Completion will be reported. Read the result, verify it, then herd accept jobId=${jobId}.`,
+    text: `${adjustment}Queued ${jobId} · ${routing}${job.waitReason ? `\nwaiting: ${job.waitReason}` : ""}\n${owns.length ? `owns=${owns.join(",")}` : "Report-only (no project edits)"}${after.length ? `\nafter=${after.join(",")} (parent acceptance required)` : ""}\n${outputPath ? `output=${outputPath}\n` : ""}Completion will be reported. Check the result before deciding whether to steer or accept.`,
     details: { jobId, status: job.status, outputPath, ...routingDetails, waitReason: job.waitReason, requestedThinking: selected.thinking },
   };
 }

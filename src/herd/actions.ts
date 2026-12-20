@@ -25,6 +25,7 @@ import { TERMINAL_RUNTIME_REQUIRED } from "../herdr/runtime.ts";
 import type { HerdMonitor } from "./monitor.ts";
 import {
   collectReply,
+  reviewHint,
   stopAgentInPane,
   submitTaskToPane,
   waitForJobIdle,
@@ -166,7 +167,9 @@ async function continueSettledJob(
       await submitTaskToPane({
         herdr,
         paneId: job.paneId,
-        task,
+        task: job.outputPath
+          ? `Parent follow-up, same scope and permissions:\n${task}\n\nRecheck affected goals. Update the same sanitized report even if blocked: ${job.outputPath}`
+          : task,
         sessionFile: job.sessionFile,
         watermark,
         signal: jobSignal,
@@ -248,7 +251,7 @@ export async function executeHerd(
   const config = runtime.getConfig();
 
   if (["peers", "message", "messages"].includes(action)) {
-    if (action === "message" && params.private === true) throw new Error("Private work cannot use messaging. Spawn a new job with private=true instead.");
+    if (action === "message" && params.private === true) throw new Error("Private work cannot use messaging. The parent may steer an existing private job within scope or spawn a new job with private=true.");
     if (process.env.PI_HERD_PRIVATE === "1") throw new Error("Private workers cannot use peer mailboxes; return sanitized findings through the assigned report.");
     const worker = runtime.workerMailbox;
     if (process.env.PI_HERD_WORKER === "1" && !worker) throw new Error("This worker has no mailbox; report blockers to the parent.");
@@ -256,7 +259,7 @@ export async function executeHerd(
     if (action === "message" && (!params.jobId?.trim() || typeof params.text !== "string")) throw new Error("message requires jobId= and text=");
     if (action === "message") validateMessageText(params.text!);
     const target = params.jobId ? runtime.state.jobs[params.jobId.trim()] : undefined;
-    if (!worker && action === "message" && (!target || target.private)) throw new Error("Unknown or private target; peer messaging is unavailable");
+    if (!worker && action === "message" && (!target || target.private)) throw new Error("Unknown or private target; peer messaging is unavailable. For an in-scope follow-up on a known private job, use herd steer with private=true.");
     if (!worker && target) assertRunProject(jobRunDir(target), runtime.runScope);
     const selected = !worker && (params.run || !target) ? requireActiveOrRef(config.sessionDir, params.run, runtime.runScope) : undefined;
     const runId = worker ? undefined : target?.runId ?? selected?.runId;
@@ -477,10 +480,12 @@ export async function executeHerd(
         details: { action, jobId, status: queued.status, timedOut: true },
       };
     }
-    return {
-      text: `Job ${jobId}: ${queued.status}${queued.error ? ` · ${runtime.sanitizeForCloud?.(queued.error) ?? queued.error}` : ""}`,
-      details: { action, jobId },
-    };
+    let text = `Job ${jobId}: ${queued.status}${queued.error ? ` · ${runtime.sanitizeForCloud?.(queued.error) ?? queued.error}` : ""}`;
+    if (queued.status === "completed") {
+      const result = job.outputPath ? `output=${job.outputPath}` : `herd collect jobId=${jobId}`;
+      text += `\n${result}\n${reviewHint(jobId)}`;
+    }
+    return { text, details: { action, jobId } };
   }
 
   if (action === "collect") {

@@ -7,10 +7,10 @@ Give separate parts of a coding task to workers without leaving your main Pi con
 Quick install (Node 22.19+, Pi 1.8.0+ and the Ovis plugin; use **Pi 1.10.0+** for the bundled GPT-6.3 Astra model):
 
 ```sh
-pi install git:github.com/itc-steve/pi-herdr-jev@v0.0.4
+pi install git:github.com/itc-steve/pi-herdr-jev@v0.0.5
 ```
 
-**Upgrading?** v0.0.4 does not rewrite `herd.json`. [Review your worker and private fallback settings](#4-configure-herd) to adopt the new defaults.
+**Upgrading?** v0.0.5 needs no `herd.json` changes. Finish active jobs before reloading Pi with `/reload` or starting a fresh session. If upgrading from before v0.0.4, [review your worker and private fallback settings](#4-configure-herd).
 
 ## What the pieces do
 
@@ -28,7 +28,11 @@ Workers open in background tabs. Public and private jobs use the parent’s Pi p
 
 ![Spawn → report → verify and accept → dependent job eligible.](assets/readme/workflow.svg)
 
-A writer declares its edit paths in `owns=` and returns a report at `output=`. Completion alone does not release an `after=` dependency. The parent reads the report, checks the changes, then accepts the job. Other dependencies, edit paths or occupied seats may still keep the next job queued.
+A writer declares its edit paths in `owns=` and returns a report at `output=`. Completion alone does not release an `after=` dependency. The parent checks the report against the assigned goals and actual changes before accepting. Other dependencies, edit paths or occupied seats may still keep the next job queued.
+
+**Small fix or clarification?** The parent can use `herd steer` to continue a live worker in the same session, with the same permissions and report. A worker that needs a decision writes one specific question in its report and stops. The parent can answer and request a recheck without starting over. This is a handoff, not a live question channel. Human approval prompts still need the user.
+
+**Different task or independent review?** Use `herd spawn` for fresh context, even if the same model is selected again. Also start fresh if the pane is gone, the old context is stale or crowded, or ownership or privacy requirements change. Steering does not rerun Jev.
 
 ## Privacy: read this first
 
@@ -165,11 +169,19 @@ Pi uses these **tool actions** with their real parameters, not shell commands:
 
 ```text
 herd action=run runAction=create name=example goal="A bounded change"
-herd action=spawn task="Implement the fix and its test" owns=src/file.ts,test/file.test.ts output=implementation.md
+herd action=spawn task="G1: Reject blank names. G2: Preserve valid names. Test both and run the parser tests." owns=src/file.ts,test/file.test.ts output=implementation.md
 herd action=spawn task="Review the finished change; report only" after=<job-id> output=review.md
 herd action=status
-herd action=accept jobId=<job-id>
 ```
+
+If the report asks whether to trim valid names and the requirement is to preserve them, the parent can answer:
+
+```text
+herd action=steer jobId=<job-id> task="G2: Keep surrounding spaces. Add that case, rerun the parser tests and update the report."
+herd action=wait jobId=<job-id>
+```
+
+Read the updated report and verify both goals before `herd action=accept jobId=<job-id>`. The checklist guides the models; Herd does not grade the evidence or automatically retry work.
 
 - Declare `owns` for edits; no ownership means report-only. Parent edits must respect the same reservations. The lanes guard the built-in edit/write tools only — not a worker's shell, MCP tools or other filesystem access.
 - For a public writer in a supported Git working tree, the completion notice and `herd collect` include a **local review patch**. Open it locally to compare the owned files at worker start and finish, even if those files already had uncommitted edits. This is a time window, not proof of authorship. Private and report-only jobs produce no patch. Native Windows does not generate patches because owner-only ACLs are not verified. On supported systems, the patch stays in an owner-only temporary directory until you or the OS removes it. Binary, large, ignored, or potentially sensitive inputs can be omitted. An empty or unavailable patch is not proof nothing changed; check the report and actual changes before `accept`.

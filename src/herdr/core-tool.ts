@@ -43,7 +43,7 @@ export function registerCoreHerdrTool(pi: ExtensionAPI, coreClient: CoreClient):
     promptSnippet: "Inspect/control existing core terminals (no layout/focus/creation); jobs → herd",
     promptGuidelines: [
       "Use herdr list to discover existing local core terminal IDs or unique ovis.pane labels; never invent IDs. Core has no workspace/tab/layout/focus/creation actions; preserve current UI focus.",
-      "Use herd spawn for worker assignments, not herdr run. Use herdr run for text plus Enter; herdr send is keys only, never literal text. No bulk closures or stopping the current parent terminal.",
+      "Only the parent assigns or continues jobs via herd, never via herdr run. Use herdr run for text plus Enter; herdr send is keys only, never literal text. No bulk closures or stopping the current parent terminal.",
       "Use herdr read for screen plus requested history lines (above the screen), with complete/how/why metadata; core has no TUI source/raw semantics. Output may be truncated separately.",
       "Use herdr watch for a literal substring on one terminal, or herdr wait_agent only for live reported agents. idle/done are equivalent settled states; errors or finished terminals are not successful completion. Both waits honor timeout and cancellation.",
       "Do not stop terminals you did not create unless the user explicitly asks.",

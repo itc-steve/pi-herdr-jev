@@ -248,6 +248,8 @@ it("public spawn returns before boot; acceptance releases dependent work; abort 
   const privateJob = await executeHerd(runtime, { action: "spawn", private: true, task: "Count records; return no identifiers", output: "private.md", cwd: root, waitForReply: true, timeoutMs: 10_000 });
   assert.equal(privateJob.details.status, "completed");
   assert.match(privateJob.text, /Thinking adjusted: low → off/);
+  assert.ok(privateJob.text.includes(`herd steer jobId=${privateJob.details.jobId} task=`));
+  assert.doesNotMatch(privateJob.text, /herd message/);
   assert.equal(privateJob.details.thinking, "off");
   assert.equal(created, 3);
   assert.match(kicks[2]!, /PRIVATE helper on an explicitly trusted executor/);

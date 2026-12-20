@@ -33,6 +33,8 @@ describe("worker prompt contracts", () => {
       const kick = buildHandoffKick({ ...base, task, role });
       assert.ok(kick.includes(task));
       assert.match(kick, /Follow the assigned task contract/);
+      assert.match(kick, /goal checklist.*keep its IDs/);
+      assert.match(kick, /affected goal.*what you verified.*one precise question/);
       assert.match(kick, /each acceptance criterion.*met \| unmet \| not checked/);
       assert.match(kick, /checks run.*results.*unrun checks/);
       assert.match(kick, /stop condition.*report the blocker/i);
@@ -59,6 +61,9 @@ describe("worker prompt contracts", () => {
     assert.match(kick, /Never return secret values/);
     assert.match(kick, /artifacts, logs, errors, or chat/);
     assert.match(kick, /status: done \| blocked/);
+    assert.match(kick, /per assigned goal: met \| unmet \| not checked.*safe evidence/);
+    assert.match(kick, /one precise question.*no private data/);
+    assert.match(kick, /never repeat an operation with an uncertain outcome/);
     assert.match(kick, /operation\.md/);
     assert.doesNotMatch(kick, /instruction\.md|context\.md|plan\.md|LOCAL worker|Follow the assigned task contract/);
   });
@@ -70,6 +75,7 @@ describe("worker prompt contracts", () => {
     assert.ok(kick.includes(base.task));
     assert.match(kick, /- design\.md/);
     assert.match(kick, /ONLY edit src\/a\.ts/);
+    assert.match(kick, /Write this file even if blocked.*parent follow-up.*update it/);
     assert.ok(kick.includes(`Write your final deliverable to: ${resolve(base.runDir, "notes/check.md")}`));
   });
 });

@@ -8,10 +8,11 @@ import { createEventBus, createExtensionRuntime } from "@earendil-works/pi-codin
 import { loadExtensionFromFactory } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js";
 import { REDACTION_GUIDANCE } from "../src/private.ts";
 import { buildHandoffKick } from "../src/handoff.ts";
+import { createMailbox } from "../src/herd/mailbox.ts";
 
 it("exposes automatic routing without worker-selection burden and refreshes privacy without replacing other contributions", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "herd-guidance-"));
-  const keys = [...new Set(["HOME", "USERPROFILE", "HERDR_ENV", "HERDR_PANE_ID", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HC_SESSION", ...Object.keys(process.env).filter((key) => /^(HERDR_|HC_)/.test(key)), "PI_HERD_WORKER", "PI_HERD_PRIVATE"])];
+  const keys = [...new Set(["HOME", "USERPROFILE", "HERDR_ENV", "HERDR_PANE_ID", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SOCKET", "HC_SESSION", ...Object.keys(process.env).filter((key) => /^(HERDR_|HC_)/.test(key)), "PI_HERD_WORKER", "PI_HERD_PRIVATE", "PI_HERD_MAILBOX", "PI_HERD_JOB"])];
   const previous = keys.map((key) => process.env[key]);
   t.after(() => {
     keys.forEach((key, i) => {
@@ -40,6 +41,10 @@ it("exposes automatic routing without worker-selection burden and refreshes priv
   const tool = extension.tools.get("herd")!.definition;
   const startup = tool.promptGuidelines!.join("\n");
   assert.match(startup, /private=true bypasses Jev/);
+  assert.match(startup, /numbered goal checklist/);
+  assert.match(startup, /prefer herd steer jobId=.*same live session/);
+  assert.match(startup, /fresh herd spawn.*independent review.*privacy.*context/);
+  assert.match(startup, /never steer into them/);
   assert.match(startup, /each in a new background tab/);
   assert.match(startup, /Never split the orchestrator's tab/);
   assert.doesNotMatch(startup, /scout:|test-provider\/|Choose worker=/);
@@ -85,11 +90,22 @@ it("exposes automatic routing without worker-selection burden and refreshes priv
   assert.doesNotMatch(JSON.stringify(fresh), /scout:/);
   assert.equal(JSON.stringify(fresh).split("private=true bypasses Jev").length - 1, 1);
 
-  // Managed workers already receive the notice in their handoff, even with dispatch disabled.
+  // A real managed worker loads its own extension instance, not the parent's rules.
+  const box = createMailbox(join(home, "mail"));
+  box.register("job", "Synthetic task");
   process.env.PI_HERD_WORKER = "1";
-  const workerOptions = { promptGuidelines: [], toolGuidelines: { herd: [] }, sections: {} };
-  await emit("before_agent_start", { systemPromptOptions: workerOptions }, cloud);
-  const kick = buildHandoffKick({ task: "Synthetic task", runDir: "/tmp/run", reads: [] });
-  const workerPrompt = [...workerOptions.promptGuidelines, kick].join("\n");
+  process.env.PI_HERD_JOB = "job";
+  process.env.PI_HERD_MAILBOX = box.dir;
+  const worker = await loadExtensionFromFactory(register, home, createEventBus(), createExtensionRuntime());
+  const workerTool = worker.tools.get("herd")!.definition;
+  const workerOptions = { promptGuidelines: [], toolGuidelines: { herd: [...workerTool.promptGuidelines!, "other herd rule"] } };
+  for (const handler of worker.handlers.get("before_agent_start") ?? []) await handler({ systemPromptOptions: workerOptions }, cloud);
+  for (const handler of worker.handlers.get("session_shutdown") ?? []) await handler({}, {});
+  const kick = buildHandoffKick({ task: "Synthetic task", runDir: home, reads: [], messaging: true });
+  const workerPrompt = [workerTool.promptSnippet, ...workerOptions.promptGuidelines, ...workerOptions.toolGuidelines.herd, kick].join("\n");
   assert.equal(workerPrompt.split(REDACTION_GUIDANCE).length - 1, 1);
+  assert.match(workerPrompt, /other herd rule/);
+  assert.match(workerPrompt, /task questions for the parent in your handoff/);
+  assert.match(workerPrompt, /parent follow-up.*update the same report/);
+  assert.doesNotMatch(workerPrompt, /herd spawn|herd accept|bypasses Jev|Finished workers cannot restart/);
 });

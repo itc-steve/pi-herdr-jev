@@ -286,6 +286,7 @@ it("Pi 1.5 registrations, policy, renderers, registry, progress and cancelled-pa
       await complete(); flushes.shift()!();
       assert.equal(sent.at(-1)!.triggerTurn, false);
       assert.match(String(sent.at(-1)!.content), /failed/);
+      assert.doesNotMatch(String(sent.at(-1)!.content), /herd (steer|accept) jobId=/);
       await spawn(); await complete(); flushes.shift()!();
       assert.equal(sent.at(-1)!.triggerTurn, false);
       await emit("agent_start", {}, ctx);
@@ -355,6 +356,11 @@ it("Pi 1.5 registrations, policy, renderers, registry, progress and cancelled-pa
       await new Promise(resolve => setTimeout(resolve, 10));
       const notice = sent.find(message => String(message.content).includes(`Herd ${spawned.details.jobId} `));
       assert.match(String(notice?.content), process.platform === "win32" ? /Local review patch unavailable/ : /Local review patch:/);
+      assert.ok(waited.content[0].text.includes(`output=${join(runDir, "report.md")}`));
+      for (const text of [String(notice?.content), waited.content[0].text]) {
+        assert.ok(text.includes(`herd steer jobId=${spawned.details.jobId} task=`));
+        assert.ok(text.includes(`Only if verified: herd accept jobId=${spawned.details.jobId}`));
+      }
       assert.doesNotMatch(String(notice?.content), /synthetic fixture after dispatch/);
       assert.doesNotMatch(JSON.stringify(journal), /synthetic fixture after dispatch/);
     } finally {
@@ -426,6 +432,9 @@ it("Pi 1.5 registrations, policy, renderers, registry, progress and cancelled-pa
     const worker = await loadExtensionFromFactory(pi => register({ ...pi, getActiveTools: () => active, setActiveTools: names => { active = names; } }), home, createEventBus(), createExtensionRuntime());
     for (const handler of worker.handlers.get("session_start") ?? []) await handler({ reason: "startup" }, ctx);
     assert.deepEqual(active, ["read", "grep", "tool_search"], "honor the parent's active selection, not worker defaults");
+    const workerTool = worker.tools.get("herd")!.definition;
+    assert.match(workerTool.promptSnippet!, /No mailbox.*sanitized/);
+    assert.doesNotMatch(workerTool.promptGuidelines!.join("\n"), /herd spawn|herd message|herd accept/);
     const gate = async (toolName: string, path: string) => {
       const results = [];
       for (const handler of worker.handlers.get("tool_call") ?? []) results.push(await handler({ toolName, input: { path } }, { cwd: home }));

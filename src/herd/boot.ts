@@ -749,6 +749,10 @@ export function shortTabLabel(text: string, fallback = "job"): string {
   return !label || hasPrivateMarker(label) ? fallback : label;
 }
 
+export function reviewHint(jobId: string): string {
+  return `Verify each required goal. For a small in-scope gap or resolved question, prefer herd steer jobId=${jobId} task="<answer or fix and what to recheck>" on the same live session. Only if verified: herd accept jobId=${jobId}.`;
+}
+
 export function formatHerdResultMessage(opts: {
   jobId: string;
   label: string;
@@ -774,11 +778,7 @@ export function formatHerdResultMessage(opts: {
   if (opts.runId) lines.push(`run: ${opts.runId}`);
   if (opts.outputPath) {
     lines.push(`output: ${opts.outputPath}`);
-    if (delivery === "pointer") {
-      lines.push(
-        "Artifact on disk — read the file if needed; do not re-derive or reassess the whole task.",
-      );
-    }
+    if (delivery === "pointer" && opts.status === "done") lines.push("Read this file; do not reassess the whole project.");
   }
   if (opts.owns?.length) lines.push(`owns: ${opts.owns.join(", ")}`);
 
@@ -795,5 +795,6 @@ export function formatHerdResultMessage(opts: {
   if (opts.error) {
     lines.push("", "── error ──", opts.error);
   }
+  if (opts.status === "done") lines.push(reviewHint(opts.jobId));
   return lines.join("\n");
 }

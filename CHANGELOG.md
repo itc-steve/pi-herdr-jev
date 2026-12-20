@@ -2,12 +2,13 @@
 
 Fork changes to `pi-herdr-jev` are listed first. The original pi-herdr history below is retained as provenance, not claimed as new fork authorship.
 
-Released tags in this repository: [`v0.0.2`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.2) · [`v0.0.3`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.3) · [`v0.0.4`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.4) · [diff v0.0.3…v0.0.4](https://github.com/itc-steve/pi-herdr-jev/compare/v0.0.3...v0.0.4).
+Released tags in this repository: [`v0.0.2`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.2) · [`v0.0.3`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.3) · [`v0.0.4`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.4) · [`v0.0.5`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.5) · [diff v0.0.4…v0.0.5](https://github.com/itc-steve/pi-herdr-jev/compare/v0.0.4...v0.0.5).
 
 ## Release index
 
 | Track | Release | Date | Flags |
 | --- | --- | --- | --- |
+| Fork | [0.0.5](#v0-0-5) | 2026-12-20 | Goal checklists and same-session follow-ups |
 | Fork | [0.0.4](#v0-0-4) | 2026-12-11 | Astra 6.3, private routing and local review patches |
 | Fork | [0.0.3](#v0-0-3) | 2026-12-10 | |
 | Fork | [0.0.2](#v0-0-2) | 2026-12-03 | Requires Pi 1.8.0+ |
@@ -28,6 +29,21 @@ Released tags in this repository: [`v0.0.2`](https://github.com/itc-steve/pi-her
 | Inherited | [1.0.0](#v1-0-0) | 2025-07-23 | Initial public release |
 
 ## Fork releases
+
+<a id="v0-0-5"></a>
+
+### [0.0.5] — 2026-12-20
+
+#### Changed
+
+- Herd gives the parent and workers separate instructions. For nontrivial tasks, the parent lists numbered goals, checks and stop conditions. Workers report each goal as `met`, `unmet` or `not checked`, with evidence or a reason.
+- Workers write a report even when blocked. They identify the affected goal, explain what they verified and ask the parent one specific question. Private reports must stay sanitized.
+- Completion notices, `herd wait` and synchronous spawn results now prompt the parent to verify each goal before acceptance. For a small fix, missing check or resolved question, they recommend `herd steer` on the same live session. Follow-ups remind workers to update the original report.
+- The Herd skill and README explain when to start fresh: a different task, independent review, changed permissions or routing, stale context or a missing worker session.
+
+#### Upgrading
+
+- No `herd.json` migration is needed. Finish active jobs, then use `/reload` or start a new Pi session. Routing, privacy rules and acceptance gates are unchanged. These prompts guide the agents; they do not add automatic retries or a live worker-to-parent chat channel.
 
 <a id="v0-0-4"></a>
 

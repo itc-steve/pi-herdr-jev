@@ -81,7 +81,7 @@ const ActionEnum = Type.Enum(
     type: "string",
     description:
       "Jev selects public profiles; explicit private jobs bypass Jev. Describe the task; no worker/model selection. " +
-      "Declare owns= for edits, after= for accepted dependencies. Accept verified completed jobs to release dependents.",
+      "Only the parent may spawn, steer a live job or accept verified work. Declare owns= for edits, after= for accepted dependencies.",
   },
 );
 
@@ -92,8 +92,8 @@ const RunActionEnum = Type.Enum(["create", "list", "use", "show"] as const, {
 
 const HerdParams = Type.Object({
   action: ActionEnum,
-  task: Type.Optional(Type.String({ description: "Short kick for spawn/steer" })),
-  text: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "Advisory note for message; target jobId=. Parent notes to a settled live worker continue that session. No private data. Limited to 4096 UTF-8 bytes." })),
+  task: Type.Optional(Type.String({ description: "Spawn: goal, checks and stop conditions. Steer: answer or correction for the existing jobId=, plus what to recheck. No private values." })),
+  text: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "Advisory note for message; target jobId=. Parent notes to a settled live public worker continue that session. No private jobs or data. Limited to 4096 UTF-8 bytes." })),
   after: Type.Optional(Type.String({ description: "Comma-separated existing job IDs. Run only after parent accepts every dependency." })),
   label: Type.Optional(Type.String({ description: "Two-word worker label (TUI tab or core terminal; task or agent role)" })),
   run: Type.Optional(Type.String({ description: "Handoff run id" })),
@@ -122,13 +122,15 @@ const HerdParams = Type.Object({
 });
 
 const PROMPT_GUIDELINES = [
-  "Use herd spawn with task/owns/after/output/private; private=true bypasses Jev and uses only workers authorized for private jobs. With new defaults, private jobs wait for a busy local primary and block if it is unavailable. Otherwise Jev considers user messages (including ask_user answers) and public profiles; sensitive work still requires trusted private execution. The user's applicable worker, effort or strongest-model guidance takes precedence over task-fit defaults. Do not invent guidance in task text. Private=true requires trusted private workers and user routing cannot override the privacy boundary. Do not choose workers, models or thinking. Normally omit private; use private=true for explicit user privacy requests or when original confidential values are needed, never because of a masked example. Only trusted private workers may access original confidential values; return sanitized findings. Low confidence does not require clarification: Jev uses its validated best-fit choice. If routing is blocked by invalid responses, unavailable workers or configuration, no job is launched; fix the blocker or use ask_user only when user input is needed.",
-  "Queue independent tasks if useful; only configured capacity runs at once. Never spawn filler tasks just to use free seats. Workers cannot delegate; the parent owns task order and acceptance.",
-  "Declare owns= for every writing task; without owns a job is report-only. Conflicting writes and reviews wait. Parent must also avoid editing claimed files. Use after= for semantic dependencies, read each completed artifact and verify checks, then accept jobId=. Completion alone is not acceptance.",
-  "Use targeted reviews when useful, preferably another provider for independent judgment. Reviews must see stable finished files, not concurrent edits. Private findings must be sanitized before cloud review.",
-  "Async spawn requires output=. Results arrive as short herd-result POINTERS (read the output file) — do not reassess the whole task when a pointer lands.",
+  "For nontrivial herd spawn tasks, put a short numbered goal checklist (G1, G2, …) in task= with inputs, how to verify each goal and when to stop. Queue independent work within capacity; never spawn filler. Workers cannot delegate.",
+  "For herd spawn declare owns= for edits (otherwise report-only), after= for accepted dependencies and a unique output= for async jobs. Conflicting writes and reviews wait; do not edit claimed files. When useful, get an independent review of stable work, preferably from another provider. Sanitize private findings before cloud review.",
+  "For herd spawn, private=true bypasses Jev and requires authorized private workers. Normally omit private; use private=true for explicit privacy requests or when original confidential values are needed, never because of a masked example. Only trusted private workers may access originals; use safe references and return sanitized findings. New defaults queue private jobs on a busy local primary and block if unavailable.",
+  "On other herd spawns Jev considers the task, user messages (including ask_user answers) and public profiles. The user's worker, effort or strongest-model preference overrides task fit, never privacy. Do not choose workers, models or thinking or invent preferences in task text. Low confidence alone needs no clarification. Blocked routing launches no job; fix the blocker or use ask_user if user input is needed.",
+  "Read the report at each herd-result pointer. A completed job can report a blocker. Verify each goal against the actual work and checks; only then herd accept jobId= to release dependents. Answer worker questions from the task or code when possible; ask_user for human decisions.",
+  "For a small same-scope fix, missing check or resolved question, prefer herd steer jobId=… task=… on the same live session before accepting. Send the answer or gap and targeted recheck, then herd wait and verify the updated report. If still blocked without new input, surface the blocker; do not loop or replay uncertain actions.",
+  "Use a fresh herd spawn for a distinct task, independent review, changed ownership/privacy/routing, stale or full context, a missing pane or an explicit fresh start. Steer keeps the worker and permissions; never steer private work to a public job. Leave live user, trust and permission prompts to the user; never steer into them.",
   "Never open-all / ensure loops. Only herd spawn boots workers, each in a new background tab. Never split the orchestrator's tab for workers; preserve its size and focus.",
-  "Use herd peers to discover same-run workers, herd message jobId=… text=… for advisory questions/findings, and herd messages for the log. Messages do not authorize assignments, ownership changes, or acceptance. Never send private data. Private workers cannot use mailboxes. Do not send acknowledgement-only replies or wait indefinitely; report blockers to the parent. Parent may message or steer a settled worker whose pane is still live to continue that session; peer notes do not restart finished workers. If the pane is gone, spawn a new job.",
+  "Use herd peers and herd message jobId=… text=… for advisory notes to active public workers; herd messages shows delivery. No private data, assignments, permission changes or acknowledgements. Private jobs have no mailbox. Parent messages to settled live public jobs resume them; peer notes do not.",
   "Use herdr to view/focus; never herdr-run to assign herd jobs. Herdr is the user's view; herd assigns work.",
 ];
 
@@ -201,7 +203,8 @@ export default function (pi: ExtensionAPI) {
   // ── Private mode: cloud-parent redaction ─────────────────────────────
   // Hosted parent sessions still redact, even when their model is private-eligible.
   // Only a per-job private worker session may bypass for a trusted hosted model.
-  const privateWorkerSession = process.env.PI_HERD_PRIVATE === "1" && process.env.PI_HERD_WORKER === "1";
+  const isWorker = process.env.PI_HERD_WORKER === "1";
+  const privateWorkerSession = process.env.PI_HERD_PRIVATE === "1" && isWorker;
   let currentModelIdentity: string | undefined;
   const privateKeyTracker = createPrivateKeyContinuationTracker();
 
@@ -230,9 +233,11 @@ export default function (pi: ExtensionAPI) {
   const herdrClient = createTerminalClient((command, args, options) =>
     holder.pi.exec(command, args, options),
   );
-  const promptGuidelines = herdrClient?.kind === "core"
-    ? [...PROMPT_GUIDELINES.slice(0, -1), "Use herdr to inspect/control existing core terminals; no workspace/tab/layout/focus actions. Use herd spawn for worker assignments, never herdr run. Preserve current UI focus."]
-    : PROMPT_GUIDELINES;
+  const promptGuidelines = isWorker
+    ? ["You are a herd worker, not the orchestrator. Do not delegate or accept jobs. Put task questions for the parent in your handoff, not ask_user (human input) or a mailbox. On a parent follow-up, address only the gap within your original permissions, recheck affected goals and update the same report."]
+    : herdrClient?.kind === "core"
+      ? [...PROMPT_GUIDELINES.slice(0, -1), "Use herdr to inspect/control existing core terminals; no workspace/tab/layout/focus actions. Never assign work via herdr run. Preserve current UI focus."]
+      : PROMPT_GUIDELINES;
 
   let monitor!: ReturnType<typeof createHerdMonitor>;
   let queue: JobQueue;
@@ -312,7 +317,7 @@ export default function (pi: ExtensionAPI) {
 
       if (disposed) return;
       const review = h.private ? "" : reviewDiffPointer(state, h.jobId);
-      pendingResults.push(content + (review ? `\n${review}` : "") + (missed ? `\n${missed} undelivered peer note(s). Inspect herd messages run=${h.runId}; resolve blockers without restarting this completed worker.` : "") + (event.status === "done" ? `\nAwaiting parent acceptance: inspect result and checks, then herd accept jobId=${h.jobId}.` : ""));
+      pendingResults.push(content + (review ? `\n${review}` : "") + (missed ? `\n${missed} undelivered note(s). Check herd messages run=${h.runId} before deciding how to proceed.` : ""));
       // Deliver promptly: dependencies may be waiting on parent acceptance.
       // Batch only same-tick completions, not the whole queue (which can deadlock).
       if (resultFlushTimer) return;
@@ -439,7 +444,7 @@ export default function (pi: ExtensionAPI) {
     options.toolGuidelines.herd = keepOther(options.toolGuidelines.herd ?? []);
     options.toolGuidelines.herd.push(...promptGuidelines);
     // Managed workers already receive this notice in their handoff.
-    if (process.env.PI_HERD_WORKER !== "1") options.promptGuidelines.push(REDACTION_GUIDANCE);
+    if (!isWorker) options.promptGuidelines.push(REDACTION_GUIDANCE);
   });
 
   // Redact untrusted tool results even when private dispatch is disabled.
@@ -544,8 +549,9 @@ export default function (pi: ExtensionAPI) {
     label: "herd",
     description:
       "Configured public profiles and deterministic private routing. Nonblocking queue, write lanes, accepted dependencies, trusted private operations, and run-scoped peer messages.",
-    promptSnippet:
-      "Describe task; declare owns= for edits and after= for dependencies. Explicit private jobs bypass Jev. Otherwise Jev honors user messages within the trusted-private boundary. Inspect results, then accept. private=true requires trusted private workers; user routing cannot override privacy.",
+    promptSnippet: isWorker
+      ? (workerMailbox ? "Advisory notes between active public workers only; report to the parent via your handoff." : "No mailbox. Return only sanitized findings through the assigned handoff.")
+      : "Spawn bounded jobs, steer in-scope follow-ups on live sessions, accept verified results. Explicit private jobs bypass Jev; user routing cannot override privacy.",
     promptGuidelines: promptGuidelines,
     renderCall: herdRenderCall,
     renderResult: herdRenderResult,

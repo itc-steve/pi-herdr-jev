@@ -1,6 +1,6 @@
 ---
 name: herd
-description: Delegate bounded tasks with Jev public routing and deterministic private primary/fallback selection. Queue work with write ownership and accepted dependencies; route sensitive operations only to explicitly trusted private workers.
+description: Delegate bounded tasks with Herd and Jev. Use when spawning workers, reviewing their reports, answering blockers, or deciding whether to steer a live job or start fresh. Route sensitive work only to trusted private workers.
 ---
 
 # Herd operator playbook
@@ -19,18 +19,19 @@ description: Delegate bounded tasks with Jev public routing and deterministic pr
 ## Phase 3: Create a run and queue bounded work
 
 - Queue independent small tasks; configured concurrency limits execution. Workers cannot delegate or expand scope. Parent owns sequencing, integration checks, and acceptance.
+- For nontrivial work, put the objective, inputs, a short numbered goal checklist, verification and stop conditions in `task=`. Example: “G1: Reject blank names. G2: Keep valid names unchanged. Add both cases and run the parser tests. Stop if the public API must change.” Keep implementation and regression test together. Simple requests need no template.
 - Declare project-relative literal files/directories in `owns=` for every writer. Omitted ownership means report-only. Conflicting writers and reviews wait. Built-in edit/write calls are guarded, with an exception for the exact assigned report; bash and other extension tools are not sandboxed. Parent/manual edits must respect those lanes too.
 - Create/select a run for the current canonical parent project (`ctx.cwd`); `cwd=` on a spawn only changes the worker directory. `run list` is project-filtered; `run use run=<exact-id>` permits explicit same-project selection, never foreign-project or partial-name guessing. Run IDs include project, path hash, task and a unique suffix; Ovis display labels are not ownership identities.
 - Active selection is scoped to project and parent Pi session, and can restore on reload/resume of that same session; without stable session identity it lasts only for the extension instance. This does not resume queues. Legacy global `.active` and histories without project provenance are not adopted or rewritten: create a new run and carry over only relevant context deliberately.
 - Give each async job a unique `output=` report under its run. Use `after=` for dependencies on existing job IDs. Dependencies require parent acceptance, not merely completion.
 - `label=` is two words for the worker tab/terminal (task or role), e.g. `Adapter readiness`. Omit and the first two words of `task=` are used. Never put the job id or run name in the label. Every worker gets a new background tab, never a split in the orchestrator's tab. Core/Ovis workers retain only the parent's workspace label and use a unique per-job tab label. Preserve the orchestrator's size and focus.
 
-## Phase 4: Verify and accept
+## Phase 4: Verify, follow up or accept
 
-- Read completion artifacts and check their evidence, then call `accept jobId=`. Never accept solely because a worker stopped. Failed/aborted dependencies block descendants; cancel and replace blocked tasks after resolving the issue.
-- Use targeted independent reviews when useful, preferably another provider. Review stable finished files. No mandatory review for every tiny task.
-- For non-trivial assignments include objective, inputs, owns, acceptance criteria, verification, and stop conditions. Keep implementation and its regression test in one independently verifiable slice. Plain-text tasks remain valid.
-- Require criterion-level `met / unmet / not checked` evidence, files changed, checks/results, unrun checks with reasons, blockers, and next steps. Contract text never expands ownership or permissions.
+- Read the report. `completed` means the worker stopped, not that all goals passed. Compare each goal's `met / unmet / not checked` evidence to the actual changes and checks. Look for unrun checks and reasons. A blocked report should say what was verified and ask one precise question. Answer from the task or code when possible; use `ask_user` for human decisions.
+- **Same task, same permissions, useful context:** prefer `herd steer jobId=… task="G2: keep surrounding spaces. Fix the failing case, rerun the parser tests and update the report."` Send only the answer or gap and the check. This reuses the live session, including an authorized private one, without rerouting. Use safe references only. Don't repeat an unchanged request or replay an operation with uncertain effects.
+- **Fresh job:** use `herd spawn` for different work, an independent review, changed ownership/privacy/routing, a missing pane, stale or crowded context, or a user request to start fresh. Give it a new `output=`. A fresh session can use the same model. Review stable work, preferably with another provider.
+- After steering, wait for the new result and recheck the same report. Call `herd accept jobId=…` only when required goals are verified. Continuing revokes prior acceptance; it cannot recall already launched dependents. Failed/aborted dependencies block descendants; resolve the issue before replacing blocked tasks.
 
 ## Hard limits: Privacy and tool access
 
@@ -41,6 +42,7 @@ description: Delegate bounded tasks with Jev public routing and deterministic pr
 
 ## Phase 5: Coordinate and close safely
 
-- Read artifact pointers without reconsidering the whole project. Run Markdown carries shared context. Use `herd peers` to discover same-run workers, `herd message jobId=… text=…` for advisory questions/findings, and `herd messages` for delivery status. Notes never expand ownership, delegate tasks, or approve results. Reply through the tool when useful; skip acknowledgement-only replies. Continue independent work or report blockers instead of polling/waiting indefinitely. Parent may `message` or `steer` a settled worker whose pane is still live to continue that session; peer notes do not restart finished workers. If the pane is gone, spawn a new job. Limit: 20 outgoing notes per worker, 4096 UTF-8 bytes each. Private workers cannot use mailboxes; never put private data in peer messages.
+- Use `herd peers` to find active public workers, `herd message jobId=… text=…` for advisory questions/findings, and `herd messages` for delivery status. No private data, assignments, permission changes or acknowledgement-only replies. Limit: 20 outgoing notes per worker, 4096 UTF-8 bytes each. Private workers have no mailbox.
+- Workers answer the parent in the handoff, not via `jobId=parent`. Write the report even when blocked, then stop rather than polling. A parent `message` to a settled live public job also resumes it; peer notes cannot. The mailbox stays closed on continuations, so prefer `steer` for follow-ups.
 - Queue and acceptance state are session-local. Finish or abort jobs before reload; do not assume durable resume or coordination across parent sessions. Managed workers suppress OSC 7577 auto-resume; never manually resume a worker as a plain Pi session without its launch environment. After an extension update, reload before launching workers so their policy/session-store environment is current.
-- A worker blocked on a user prompt still holds its lane; inspect the reported pane or ask the user, never auto-answer trust/permission prompts. Blocked prompts do not extend the stall timeout. Failed cleanup keeps reservations held until explicit stop/close succeeds. A lost core creation response is uncertain, not proof nothing spawned: never retry blindly or free its reservation merely because a lookup temporarily finds no worker.
+- A live user prompt is not a blocker in a finished report. The worker still holds its lane. Alert the user; never steer into or auto-answer a user, trust or permission prompt. Blocked prompts do not extend the stall timeout. Failed cleanup keeps reservations held until explicit stop/close succeeds. A lost core creation response is uncertain, not proof nothing spawned: never retry blindly or free its reservation merely because a lookup temporarily finds no worker.
