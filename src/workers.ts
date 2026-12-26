@@ -21,6 +21,15 @@ export function privateWorkerNames(policy: PrivateConfig): string[] {
   return policy.workers ?? [policy.primary ?? "local", ...(policy.fallback && policy.allowHostedFallback !== false ? [policy.fallback] : [])];
 }
 
+/** Eligibility to ask a human, not authorization for private data or automatic failover. */
+export function canRequestSudo(config: HerdConfig, model: string | undefined): boolean {
+  if (!model) return false;
+  if (config.sudo === "all" || (config.local.enabled && model === config.local.model)) return true;
+  const { fallback, workers } = config.private;
+  const fallbacks = fallback ? [fallback] : workers?.slice(1) ?? [];
+  return fallbacks.some(name => config.workers[name]?.model === model);
+}
+
 /** Resolve the worker selected at admission; no second routing pass. */
 export function resolveWorker(config: HerdConfig, opts: {
   worker?: string; model?: string; thinking?: string; private?: boolean;
@@ -59,6 +68,7 @@ export function formatWorkers(config: HerdConfig, registry?: ModelRegistry): str
     }
     return `${name}: ${w.model}:${w.thinking} · ${w.maxConcurrent} concurrent · group=${w.group}${diagnostic}${name === primary ? " · private primary" : fallbacks.includes(name) ? " · fallback only" : ""}\n  ${w.description}`;
   }),
+    ...(process.platform === "linux" ? [`sudo: ${config.sudo === "all" ? "all models" : "local + configured fallback"} · human approval per command in an interactive Linux Herdr/Ovis terminal`] : []),
     registry ? "Model registry checked; authentication and server health not checked." : "Model registry not checked (no registry supplied); effective thinking, authentication and server health not checked.",
     `private: ${config.private.enabled ? "on" : "off"} · primary=${primary} · fallback=${fallbacks.join(",") || "none"} · private hosted fallback=${config.private.allowHostedFallback === false ? "disabled (busy queues; offline blocks)" : config.private.fallback ? "allowed" : "legacy ordered trust"} · public capacity overflow=${config.private.fallback ?? "off"} · local health checked before admission; no post-launch replay · queued jobs wait for capacity and accepted dependencies`,
   ].join("\n");

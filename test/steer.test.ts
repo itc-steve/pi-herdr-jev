@@ -25,7 +25,7 @@ for (const kind of ["core", "herdr"] as const) {
       for (const local of [false, true]) for (const enabled of [false, true]) {
         job.local = local;
         config.private.enabled = enabled;
-        for (const input of [{ private: true, task: "Synthetic private follow-up" }, { task: "Inspect " + "ghp_" + "X".repeat(36) }]) {
+        for (const input of [{ private: true, task: "Synthetic private follow-up" }, { task: "Cookie: sid=FixtureOnly" }, { task: "Inspect " + "ghp_" + "X".repeat(36) }]) {
           await assert.rejects(executeHerd(runtime, { action: "steer", jobId: "job", ...input }), /Spawn a new job with private=true/);
           assert.deepEqual(submitted, []);
           assert.equal(job.private, false);

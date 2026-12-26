@@ -1,4 +1,5 @@
 {
+  "sudo": "local",
   "workers": {
     "local": {
       "model": "sglang/RadixArk/Qwen4-35B-A3B-NVFP4",

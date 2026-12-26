@@ -89,15 +89,19 @@ it("concurrent admissions overflow only at the primary cap and keep the fallback
   // Exercise the real scheduler/receipts but hold the terminal boundary until abort.
   const enqueue = queue.enqueue;
   queue.enqueue = input => enqueue({ ...input, run: signal => new Promise<void>(done => signal.addEventListener("abort", () => done(), { once: true })) });
-  let classifications = 0;
+  let classifications = 0, sensitivity = 0;
   const registry = {
     find: (provider: string, id: string) => ({ provider, id, reasoning: true }),
-    findOfType: () => ({}), classify: async () => { classifications++; return { stopReason: "stop", answers: {
-      preference: preferenceAnswer(["local"]), sensitive: { type: "bool", probability: 0 },
-      worker: { type: "choice", choice: "local", confidence: 1, probabilities: { local: 1 } },
-    } }; },
+    findOfType: () => ({}),
+    classify: async (_model: unknown, { questions }: { questions: Record<string, unknown> }) => {
+      classifications++;
+      return { stopReason: "stop", answers: {
+        ...(questions.preference ? { preference: preferenceAnswer(["local"], "local") } : {}),
+        sensitive: { type: "bool", probability: sensitivity },
+      } };
+    },
   };
-  const runtime = { runScope, queue, localLock: createLocalStreamLock(2), state: createHerdState(), getConfig: () => config,
+  const runtime = { runScope, queue, localLock: createLocalStreamLock(2), state: createHerdState(), getConfig: () => config, monitor: { activeCount: () => 0 },
     herdr: () => ({}), modelRegistry: registry, routingContext: { modelRegistry: registry }, modelProbe: () => true,
   } as unknown as HerdRuntime;
   const spawn = (n: number, privateJob = true) => executeHerd(runtime, { action: "spawn", task: "Synthetic", private: privateJob, output: `${n}.md` });
@@ -108,21 +112,24 @@ it("concurrent admissions overflow only at the primary cap and keep the fallback
   const publicOverflow = await spawn(4, false);
   assert.equal(publicOverflow.details.worker, "trusted");
   assert.equal(publicOverflow.details.private, false);
+  assert.deepEqual(publicOverflow.details.routingReceipt, { worker: "trusted", selectedWorker: "local", reason: "only-available", localAvailable: true, fallback: "capacity" });
+  assert.match(publicOverflow.text, /worker=trusted.*only-available.*selected=local.*fallback=capacity/);
   assert.match(String(publicOverflow.details.waitReason), /capacity in group trusted/);
   assert.equal(classifications, 1);
   const id = String(first.details.jobId);
   queue.abort(id); await queue.get(id)!.finished;
   assert.equal((await spawn(5)).details.worker, "local");
   config.private.allowHostedFallback = false;
+  runtime.routingContext!.userMessages = { first: "Use local" };
   const publicWithPrivateFallbackDisabled = await spawn(11, false);
   assert.equal(publicWithPrivateFallbackDisabled.details.worker, "trusted");
   assert.equal(publicWithPrivateFallbackDisabled.details.private, false);
-  assert.equal((publicWithPrivateFallbackDisabled.details.routingReceipt as any).fallback, "capacity");
+  const explanation = /worker=trusted.*user-override.*requested=local.*selected=local.*fallback=capacity/;
+  assert.match(publicWithPrivateFallbackDisabled.text, explanation);
+  assert.match((await executeHerd(runtime, { action: "status" })).text, explanation);
+  delete runtime.routingContext!.userMessages;
   for (const inferred of [false, true]) {
-    if (inferred) registry.classify = async () => { classifications++; return { stopReason: "stop", answers: {
-      preference: preferenceAnswer(["local"]), sensitive: { type: "bool", probability: 1 },
-      worker: { type: "choice", choice: "local", confidence: 1, probabilities: { local: 1 } },
-    } }; };
+    if (inferred) sensitivity = 1;
     const queued = await spawn(inferred ? 8 : 7, !inferred);
     assert.equal(queued.details.worker, "local");
     assert.equal(queued.details.private, true);
@@ -229,6 +236,12 @@ it("awaited routing admits once, rechecks output/config/cancel, and never writes
   t.after(() => { runtime.router!.cancelAll(); queue.dispose(); rmSync(root, { recursive: true, force: true }); });
   const params = { action: "spawn", task: "Synthetic broad implementation", output: "one.md", after: "hold", cwd: root, worker: "evil", model: "evil/model", thinking: "max" };
   const before = readdirSync(runDir);
+  runtime.routingContext!.userMessages = { first: "x".repeat(65536), latest: "Keep this private" };
+  await assert.rejects(executeHerd(runtime, params), /Classifier request exceeds.*No job launched/);
+  assert.equal(calls, 0);
+  assert.equal(runtime.state.mailboxes.size, 0);
+  assert.deepEqual(readdirSync(runDir), before);
+  delete runtime.routingContext!.userMessages;
   const first = executeHerd(runtime, params);
   const second = executeHerd(runtime, params);
   assert.equal(Object.keys(runtime.state.jobs).length, 0);
@@ -259,6 +272,13 @@ it("awaited routing admits once, rechecks output/config/cancel, and never writes
   const beforeFailure = readdirSync(runDir, { recursive: true });
   const find = runtime.modelRegistry!.find;
   runtime.modelRegistry!.find = (provider, id) => provider === "cloud" ? undefined : find(provider, id);
+  runtime.routingContext!.userMessages = { first: "Use sol" };
+  const classify = ctx.modelRegistry.classify;
+  ctx.modelRegistry.classify = async () => {
+    const result = await classify();
+    result.answers.preference = preferenceAnswer(["local", "sol"], "sol");
+    return result;
+  };
   const missingModel = executeHerd(runtime, { ...params, output: "missing-model.md" });
   await new Promise(setImmediate); releases.shift()!();
   await assert.rejects(missingModel, /Routing blocked/);

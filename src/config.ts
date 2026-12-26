@@ -249,6 +249,9 @@ export function parseHerdConfig(raw: unknown): HerdConfig {
       ? obj.sessionDir.trim()
       : resolve(getAgentDir(), "herd");
 
+  const sudo = obj.sudo === undefined ? "local" : obj.sudo;
+  if (sudo !== "local" && sudo !== "all") throw new Error('herd.json sudo must be "local" or "all"');
+
   const capacity = obj.maxModelConcurrent === undefined ? DEFAULT_MAX_MODEL_CONCURRENT : obj.maxModelConcurrent;
   if (typeof capacity !== "number" || !Number.isSafeInteger(capacity) || capacity < 1) {
     throw new Error("herd.json maxModelConcurrent must be a positive integer");
@@ -284,6 +287,7 @@ export function parseHerdConfig(raw: unknown): HerdConfig {
   return {
     sessionDir,
     sessionPolicy: "per-job",
+    sudo,
     maxModelConcurrent,
     local,
     workers,
@@ -321,6 +325,7 @@ export function ensureHerdConfigFile(path = defaultHerdPath()): HerdConfig {
 
 export function defaultConfigObject(): Record<string, unknown> {
   return {
+    sudo: "local",
     workers: {
       local: { model: DEFAULT_LOCAL_MODEL, thinking: "xhigh", maxConcurrent: 2, preflight: true, description: "The task is a lookup, extraction, format, rename, or exact one-file edit the parent already specified. No design, implementation, debugging, tests, review, or research." },
       deepseek: { model: "openrouter/deepseek/deepseek-v4.1-flash", thinking: "high", maxConcurrent: 2, group: "openrouter", description: "Public fallback only; private fallback requires explicit allowHostedFallback opt-in." },

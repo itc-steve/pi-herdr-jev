@@ -17,7 +17,9 @@ const config = () => parseHerdConfig({ private: { enabled: true }, workers: {
   local: { model: "local/test", thinking: "medium", preflight: false },
   sol: { model: "cloud/test", thinking: "high", description: "Complex implementation" },
 } });
-const admitted = (worker: string, isPrivate: boolean, reason: string, localAvailable = true, fallback = "none") => ({ worker, private: isPrivate, receipt: { worker, reason, localAvailable, fallback } });
+const admitted = (worker: string, isPrivate: boolean, reason: string, localAvailable = true, fallback = "none") => ({
+  worker, private: isPrivate, receipt: { worker, reason, localAvailable, fallback, ...(reason === "user-override" && { requestedWorker: worker }) },
+});
 const decision = (sensitive = 0.01, worker = "sol") => ({
   stopReason: "stop", answers: {
     preference: preferenceAnswer(["local", "sol"]), sensitive: { type: "bool", probability: sensitive },
@@ -76,21 +78,46 @@ it("routes sensitive privately and public work by validated task fit once", asyn
     assert.ok(state.workers.every((w: any) => !Object.hasOwn(w, "privateEligible")));
     assert.ok(!Object.hasOwn(state, "privateWorkers"));
     assert.ok(!Object.hasOwn(state, "privateRequested"));
-    assert.deepEqual(Object.keys((c.payload() as any).questions).sort(), ["preference", "sensitive", "worker"]);
+    assert.deepEqual(Object.keys((c.payload() as any).questions).sort(), ["sensitive", "worker"]);
   }
 });
-it("public jobs use Jev's selected worker when no local worker is configured", async () => {
+it("a sole worker still requires sensitivity, but not a synthetic one-option vote", async () => {
   const cfg = config(); delete cfg.workers.local; cfg.local.enabled = false;
-  const answers = {
-    preference: preferenceAnswer(["sol"]), sensitive: { type: "bool", probability: 0.01 },
-    worker: { type: "choice", choice: "sol", confidence: 1, probabilities: { sol: 1 } },
-  };
+  const answers = { sensitive: { type: "bool", probability: 0.01 } };
   const c = context({ stopReason: "stop", answers });
-  assert.deepEqual(await createJevRouter().route(cfg, { task: "Synthetic short task" }, c.ctx), admitted("sol", false, "jev-selection", false));
+  assert.deepEqual(await createJevRouter().route(cfg, { task: "Synthetic short task" }, c.ctx), admitted("sol", false, "only-available", false));
+  assert.deepEqual(Object.keys((c.payload() as any).questions), ["sensitive"]);
   assert.equal(c.calls(), 1);
   answers.sensitive.probability = 0.99;
   await assert.rejects(createJevRouter().route(cfg, { task: "Synthetic sensitive task" }, c.ctx), /Routing blocked/);
 });
+it("uses only requested answers, including when there are no available public workers", async () => {
+  const c = context({ stopReason: "stop", answers: { sensitive: { type: "bool", probability: 0 },
+    preference: { choice: "unrequested" }, worker: { choice: "unrequested" } } });
+  c.ctx.localModelProbe = () => false;
+  const task = { task: "Synthetic" };
+  assert.equal((await createJevRouter().route(config(), task, c.ctx)).worker, "sol");
+  c.ctx.modelRegistry.find = () => undefined;
+  await assert.rejects(createJevRouter().route(config(), task, c.ctx), /Selected worker unavailable/);
+  assert.deepEqual(Object.keys((c.payload() as any).questions), ["sensitive"]);
+  c.ctx.userMessages = { first: "Use sol" };
+  await assert.rejects(createJevRouter().route(config(), task, c.ctx), /Invalid classifier response/);
+  assert.deepEqual(Object.keys((c.payload() as any).questions).sort(), ["preference", "sensitive"]);
+  const missing = context({ stopReason: "stop", answers: {} });
+  missing.ctx.localModelProbe = () => false;
+  await assert.rejects(createJevRouter().route(config(), task, missing.ctx), /Invalid classifier response/);
+});
+
+it("accepts rounded distributions at both inclusive limits, not outside them", () => {
+  for (const other of [0.39, 0.41, 0.389999, 0.410001]) {
+    const r = decision();
+    r.answers.worker.probabilities = { sol: 0.6, local: other };
+    const check = () => validateDecision(r, ["local", "sol"]);
+    if (other === 0.39 || other === 0.41) assert.equal(check().worker, "sol");
+    else assert.throws(check, /Invalid classifier response/);
+  }
+});
+
 it("treats uncertain sensitivity as private while admitting validated resource uncertainty", () => {
   const uncertain = (sensitive = 0.01) => {
     const result = decision(sensitive);
@@ -100,7 +127,7 @@ it("treats uncertain sensitivity as private while admitting validated resource u
   };
   assert.deepEqual(validateDecision(uncertain(), ["local", "sol"]), { preference: "AUTO", sensitive: false, worker: "sol" });
   assert.deepEqual(validateDecision(uncertain(0.99), ["local", "sol"]), { preference: "AUTO", sensitive: true, worker: "sol" });
-  for (const p of [0.2, 0.200001, 0.5, 0.799999, 0.8]) {
+  for (const p of [0.2, 0.20000000000000004, 0.200001, 0.5, 0.799999, 0.8]) {
     assert.equal(validateDecision(uncertain(p), ["local", "sol"]).sensitive, p > 0.2);
   }
   for (const mutate of [
@@ -274,6 +301,62 @@ it("oversized tasks never reach hosted classification", async () => {
   await assert.rejects(createJevRouter().route(config(), { task: "x".repeat(16001) }, c.ctx));
   assert.equal(c.calls(), 0);
 });
+it("bounds the full redacted request by UTF-8 bytes, not just task length", async () => {
+  const c = context(), cfg = config(), router = createJevRouter();
+  const route = () => router.route(cfg, { task: "Check" }, c.ctx);
+  c.ctx.userMessages = { first: "a" };
+  await route();
+  const remaining = 65536 - Buffer.byteLength(JSON.stringify(c.payload()));
+  c.ctx.userMessages.first += "é".repeat(Math.floor(remaining / 2)) + "b".repeat(remaining % 2);
+  await route();
+  assert.equal(Buffer.byteLength(JSON.stringify(c.payload())), 65536);
+  c.ctx.userMessages.first += "!";
+  await assert.rejects(route(), /Classifier request exceeds 65536 UTF-8 bytes/);
+  c.ctx.userMessages = { first: "a", latest: "界".repeat(23000) };
+  await assert.rejects(route(), /Classifier request exceeds/);
+  delete c.ctx.userMessages;
+  cfg.workers.sol!.description = "d".repeat(34000); // In both state and criteria.
+  await assert.rejects(route(), /Classifier request exceeds/);
+  assert.equal(c.calls(), 2);
+  assert.equal((await router.route(cfg, { task: "Check", private: true }, c.ctx)).private, true);
+  assert.equal(c.calls(), 2);
+});
+
+it("masks credential headers everywhere in a hosted classifier request", async () => {
+  const c = context(), cfg = config();
+  c.ctx.userMessages = { first: JSON.stringify({ Cookie: "sid=HeaderCanary" }), latest: "Authorization: Basic HeaderCanary" };
+  cfg.workers.sol!.description = "Set-Cookie: sid=HeaderCanary; HttpOnly";
+  await createJevRouter().route(cfg, { task: "Proxy-Authorization: Basic HeaderCanary" }, c.ctx);
+  assert.equal(c.calls(), 1);
+  assert.doesNotMatch(JSON.stringify(c.payload()), /HeaderCanary/);
+  const log = JSON.stringify({ log: JSON.stringify({ Cookie: "sid=HeaderCanary" }) });
+  await createJevRouter().route(cfg, { task: `Review ${log}` }, c.ctx);
+  assert.equal(c.calls(), 2);
+  assert.doesNotMatch(JSON.stringify(c.payload()), /HeaderCanary/);
+  assert.match((c.payload() as any).questions.worker.criteria.sol, /\[PRIVATE:/);
+  assert.match(c.ctx.userMessages.latest!, /HeaderCanary/);
+});
+
+it("blocks ambiguous credentials split over user blocks before classification, not unrelated history", async () => {
+  const c = context(), router = createJevRouter(), cfg = config();
+  const user = (...texts: string[]) => ({ type: "message", message: { role: "user", content: texts.map(text => ({ type: "text", text })) } });
+  const entries = [user("Synthetic input")];
+  c.ctx.sessionManager = { getBranch: () => entries as never };
+  for (const parts of [["Coo", "kie: sid=FixtureOnly"], ["Authorization" + ": Basic ", "FixtureOnly"],
+    ["Cookie" + ": sid=FixtureOnly", "Keep the task private."], ["ghp_" + "Q".repeat(12), "Q".repeat(24)]]) {
+    entries.push(user(...parts));
+    await assert.rejects(router.route(cfg, { task: "Synthetic" }, c.ctx), /credential.*text blocks/i);
+    assert.equal(c.calls(), 0);
+  }
+  assert.equal((await router.route(cfg, { task: "Synthetic", private: true }, c.ctx)).private, true);
+  assert.equal(c.calls(), 0);
+  entries.push(user("Public example", "Use the sample only."));
+  await router.route(cfg, { task: "Synthetic" }, c.ctx);
+  assert.equal(c.calls(), 1);
+  assert.doesNotMatch(JSON.stringify(c.payload()), /FixtureOnly/);
+  assert.equal((c.payload() as any).state.userMessages.latest, "Public example\nUse the sample only.");
+});
+
 it("sanitizes classifier task, user context and catalog criteria without mutating local context", async () => {
   const secret = "sk-" + "synthetic".repeat(5);
   const c = context(decision(0.01, "local")), cfg = config();
@@ -284,7 +367,7 @@ it("sanitizes classifier task, user context and catalog criteria without mutatin
   const userMessages = { first: `Synthetic first ${secret}`, latest: `Use sol ${secret}` };
   c.ctx.userMessages = userMessages;
   const routed = await createJevRouter().route(cfg, { task: `Synthetic task ${secret}` }, c.ctx);
-  assert.deepEqual(routed, admitted("local", false, "jev-selection"));
+  assert.deepEqual(routed, admitted("local", false, "only-available"));
   const payload = c.payload() as any;
   assert.ok(!JSON.stringify(payload).includes(secret));
   assert.ok(!JSON.stringify(payload).includes("never-send.invalid"));
@@ -294,7 +377,8 @@ it("sanitizes classifier task, user context and catalog criteria without mutatin
   assert.match(payload.state.userMessages.first, /\[PRIVATE:/);
   assert.match(payload.state.userMessages.latest, /\[PRIVATE:/);
   assert.match(payload.state.workers[1].description, /\[PRIVATE:/);
-  assert.equal(payload.questions.worker.criteria.sol, `${payload.state.workers[1].description} Thinking: ${payload.state.workers[1].thinking}.`);
+  assert.equal(payload.state.workers[1].available, false);
+  assert.equal(payload.questions.worker, undefined);
   assert.ok(!Object.hasOwn(payload.state, "privateRequested"));
   assert.ok(userMessages.first.includes(secret));
   assert.ok(cfg.workers.sol!.description.includes(secret));
@@ -376,6 +460,11 @@ it("extracts answered ask_user tool results as latest user authority while respe
   });
   const extract = (entries: unknown[]) => extractUserMessages({ getBranch: () => entries } as any);
   const first = "Initial project prompt";
+  const json = JSON.stringify({ cancelled: false, answers: [{ tab: "Scope", answer: "Keep this private" }] });
+  const cut = json.indexOf("private");
+  const blocks = [json.slice(0, cut), json.slice(cut)].map(text => ({ type: "text", text }));
+  assert.deepEqual(extract([user(first), ask(undefined, blocks)]), { first, latest: "Scope: Keep this private" });
+  assert.deepEqual(extract([user(first), ask({ cancelled: true }, blocks)]), { first });
   const askSingle = ask({
     cancelled: false,
     questions: [{ id: "question-1", tab: "Routing", header: "Approve cloud worker?" }],
@@ -458,7 +547,8 @@ it("user can select either Astra effort in the default catalog; spawn prose alon
   const task = { task: "List a public export" };
   assert.equal((await createJevRouter().route(cfg, { task: directive }, c.ctx)).worker, "astra_medium");
   c.ctx.userMessages = { first: "Use local", latest: directive };
-  assert.deepEqual(await createJevRouter().route(cfg, task, c.ctx), admitted("astra", false, "user-override"));
+  const high = await createJevRouter().route(cfg, task, c.ctx);
+  assert.deepEqual(high.receipt, { ...admitted("astra", false, "user-override").receipt, fitWorker: "astra_medium" });
   const q = (c.payload() as any).questions.preference;
   assert.match(q.criteria.astra, /openai-codex\/gpt-6\.3-astra.*xhigh/);
   assert.match(q.criteria.astra_medium, /openai-codex\/gpt-6\.3-astra.*medium/);
@@ -469,7 +559,8 @@ it("user can select either Astra effort in the default catalog; spawn prose alon
   r.answers.worker.choice = "astra";
   r.answers.worker.probabilities = { local: 0.01, astra_medium: 0, astra: 0.99 };
   c.ctx.userMessages = { first: "Use Astra medium" };
-  assert.deepEqual(await createJevRouter().route(cfg, task, c.ctx), admitted("astra_medium", false, "user-override"));
+  const medium = await createJevRouter().route(cfg, task, c.ctx);
+  assert.deepEqual(medium.receipt, { ...admitted("astra_medium", false, "user-override").receipt, fitWorker: "astra" });
   assert.equal(c.calls(), 3);
 });
 
@@ -501,13 +592,17 @@ it("a close call between sol and sol_high launches sol_high unless the user name
       worker: { type: "choice", choice: "sol", confidence: 0.48, probabilities: { local: 0.08, sol: 0.48, sol_high: 0.44 } },
     },
   };
-  assert.equal((await createJevRouter().route(cfg, { task: "Synthetic bug still failing" }, context(close).ctx)).worker, "sol_high");
+  const escalated = await createJevRouter().route(cfg, { task: "Synthetic bug still failing" }, context(close).ctx);
+  assert.deepEqual(escalated.receipt, { ...admitted("sol_high", false, "effort-escalation").receipt, fitWorker: "sol" });
   const clear = structuredClone(close);
   clear.answers.worker.probabilities = { local: 0.1, sol: 0.55, sol_high: 0.35 };
   assert.equal((await createJevRouter().route(cfg, { task: "Synthetic ordinary fix" }, context(clear).ctx)).worker, "sol");
   const boundary = structuredClone(close);
-  boundary.answers.worker.probabilities = { local: 0.07, sol: 0.54, sol_high: 0.39 };
+  boundary.answers.worker.probabilities = { local: 0.01, sol: 0.57, sol_high: 0.42 };
   assert.equal((await createJevRouter().route(cfg, { task: "Synthetic boundary" }, context(boundary).ctx)).worker, "sol");
+  const ambiguous = structuredClone(close);
+  ambiguous.answers.worker.probabilities = { local: 0.3, sol: 0.4, sol_high: 0.3 };
+  assert.equal((await createJevRouter().route(cfg, { task: "Ambiguous runner-up" }, context(ambiguous).ctx)).worker, "sol");
   const directed = structuredClone(close);
   directed.answers.preference = preferenceAnswer(names, "sol");
   const directedContext = context(directed);

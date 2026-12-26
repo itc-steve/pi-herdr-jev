@@ -1,6 +1,6 @@
 {
   "name": "pi-herdr-jev",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "Standalone pi-herdr fork with Jev-selected workers, queued tasks, write lanes, and private-local operations.",
   "keywords": [
     "pi-package",

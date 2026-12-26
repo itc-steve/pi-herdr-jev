@@ -10,6 +10,10 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+// A trusted tool_call hook can mark a command question without exposing a model parameter.
+export const isCommandApproval = (q: object) => Object.hasOwn(q, Symbol.for("pi-herdr-jev.commandApproval"));
+export const commandApprovalStatus = { kind: "permission", message: "Waiting for command approval" } as const;
+
 export type EventsLike = {
   emit: (name: string, data?: unknown) => void;
 };

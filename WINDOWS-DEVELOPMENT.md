@@ -59,7 +59,7 @@ To start `pi`:
 These require a running Ovis/Herdr environment and are optional for basic Windows validation. They confirm the paths work; they are not a Linux-parity claim.
 
 1. Start Pi in a real Herdr/Ovis terminal. Use `pi` for a registered checkout or `pi -e .` from this repository’s root for an unregistered one.
-2. Confirm the `herd` tool registers exactly once (no duplicate tool set).
+2. Confirm the `herd` tool registers exactly once (no duplicate tool set). On native Windows, `ovis_sudo` must be absent even with `"sudo": "all"`. This plugin does not trigger UAC or redirect Windows sudo commands.
 3. From an Ovis-launched Pi with its per-launch approval hook, request a harmless worker. Expect a refusal before routing and no new job or tab. Do not disable approvals to make it pass. In a session that normally runs without that hook, a harmless worker should still return its result.
 4. Verify `ask_user` accepts an answer in Pi's terminal panel, not an Ovis chat card.
 

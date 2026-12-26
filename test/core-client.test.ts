@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createCoreClient, CoreClientError } from "../src/herdr/core.ts";
+import { waitForJobIdle } from "../src/herd/boot.ts";
 
 const terminal = (extra = {}) => ({ address: "t2", labels: {}, argv: ["pi"], cwd: "/project", state: "live", created_ms: 1, screen: "exact", cols: 80, rows: 24, status: null, ...extra });
 type Request = { jsonrpc: string; id: number; method: string; params: Record<string, any> };
@@ -98,6 +99,20 @@ test("validates terminals and maps only live reported program status", async t =
   for (const extra of [{ address: "shell-name" }, { state: "invalid" }, { status: "idle" }, { status: {} }, { labels: { x: 1 } }, { argv: [1] }, { rows: -1 }, { cwd: null }]) {
     const { client } = await fake(t, (_, s) => reply(s, terminal(extra)));
     await assert.rejects(client.getTerminal("t2"), /terminal|status/);
+  }
+});
+
+test("only a live Pi command approval can outwait the core stall deadline", async t => {
+  const status = { app: "pi", state: "blocked", kind: "permission", msg: "Waiting for command approval" };
+  let reads = 0;
+  const { client } = await fake(t, (_, socket) => reply(socket, terminal({
+    status: ++reads <= 2 ? status : { app: "pi", state: "done" },
+  })));
+  const result = await waitForJobIdle({ herdr: client, paneId: "t2", timeoutMs: 650, signal: AbortSignal.timeout(3000) });
+  assert.deepEqual(result, { status: "done", sawBusy: true });
+  for (const change of [{ app: "other" }, { kind: "question" }, { msg: "Other permission" }, { state: "idle" }]) {
+    const { client } = await fake(t, (_, socket) => reply(socket, terminal({ status: { ...status, ...change } })));
+    assert.equal((await client.getPaneInfo("t2"))?.command_approval, false);
   }
 });
 

@@ -53,7 +53,9 @@ export async function enqueueSpawn(runtime: HerdRuntime, params: HerdActionParam
       const backup = config.workers[fallback]!;
       try {
         preflightModel(backup.model, backup.thinking, runtime.modelRegistry);
-        decision = { ...decision, worker: fallback, receipt: { ...decision.receipt, worker: fallback, fallback: "capacity" } };
+        decision = { ...decision, worker: fallback, receipt: {
+          ...decision.receipt, ...(!decision.private && { selectedWorker: decision.worker }), worker: fallback, fallback: "capacity",
+        } };
       } catch { /* A healthy primary can still queue if the fallback isn't registered. */ }
     }
   }

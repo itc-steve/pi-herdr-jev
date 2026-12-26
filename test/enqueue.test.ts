@@ -119,7 +119,7 @@ it("blocking spawn timeout includes authoritative routing and scheduler wait det
     const result = await executeHerd(runtime, { action: "spawn", task: "Synthetic only", after: "hold", cwd: root, waitForReply: true, timeoutMs: 20 });
     const job = runtime.state.jobs[result.details.jobId as string]!;
     assert.match(result.text, /Job .* still queued after 20ms/);
-    assert.match(result.text, /worker=local.*local\/test:off.*public\/local.*jev-selection/);
+    assert.match(result.text, /worker=local.*local\/test:off.*public\/local.*only-available/);
     assert.equal(result.details.timedOut, true);
     assert.equal(result.details.model, "local/test");
     assert.equal(result.details.thinking, "off");

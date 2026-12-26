@@ -1,5 +1,6 @@
 import { createConnection } from "node:net";
 import { normalizeStatus } from "./client.ts";
+import { commandApprovalStatus } from "../ask/herdr-attention.ts";
 import type { AgentStatus } from "../types.ts";
 
 export type CoreTerminal = {
@@ -15,7 +16,7 @@ export type CoreTerminal = {
   status?: { state: string; app?: string; title?: string; msg?: string; kind?: string | null; progress?: number | null } | null;
   reason?: string | null;
 };
-export type CorePane = { pane_id: string; agent?: string; agent_status: AgentStatus; state: "live" | "finished"; reported_status?: string; cwd: string; label?: string };
+export type CorePane = { pane_id: string; agent?: string; agent_status: AgentStatus; state: "live" | "finished"; reported_status?: string; command_approval?: boolean; cwd: string; label?: string };
 export type CoreReadOptions = { lines?: number; source?: string; raw?: boolean };
 export type CoreRead = { text: string; complete: boolean; how: "screen" | "history" | "stitched"; why?: string | null };
 export type CoreWorkerOptions = { argv: string[]; cwd: string; env: Record<string, string>; jobLabel: string; label?: string };
@@ -78,6 +79,8 @@ function pane(terminal: CoreTerminal): CorePane {
     agent_status: terminal.state === "live" ? normalizeStatus(terminal.status?.state) : "unknown",
     state: terminal.state,
     reported_status: terminal.status?.state,
+    command_approval: terminal.state === "live" && terminal.status?.app === "pi" && terminal.status.state === "blocked" &&
+      terminal.status.kind === commandApprovalStatus.kind && terminal.status.msg === commandApprovalStatus.message,
     cwd: terminal.cwd,
     label: terminal.labels["ovis.pane"],
   };

@@ -1,6 +1,7 @@
 import "./test-env.ts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { request } from "node:http";
 import { resolve, join } from "node:path";
@@ -13,7 +14,9 @@ test("unmodified Ovis integration relays state, required-answer rejection, submi
   skip: process.platform === "win32" ? "Ovis does not start its Pi ask socket on Windows"
     : process.env.OVIS_CHECKOUT ? false : "Set OVIS_CHECKOUT to a read-only Ovis checkout to check its real bridge",
 }, async () => {
-  const { createPiAskBridge } = await import(pathToFileURL(resolve(process.env.OVIS_CHECKOUT!, "integrations/pi-ask.ts")).href);
+  const root = process.env.OVIS_CHECKOUT!;
+  const host = existsSync(resolve(root, "apps/host/integrations/pi-ask.ts")) ? resolve(root, "apps/host") : root;
+  const { createPiAskBridge } = await import(pathToFileURL(resolve(host, "integrations/pi-ask.ts")).href);
   const emitter = new EventEmitter();
   const events = {
     on(name: string, handler: (data: unknown) => void) { emitter.on(name, handler); return () => { emitter.off(name, handler); }; },
@@ -27,7 +30,7 @@ test("unmodified Ovis integration relays state, required-answer rejection, submi
   const questions: Question[] = [{ id: "question-1", tab: "Required", displayTab: "Required", header: "Choose", allowSkip: false, options: [{ label: "Yes" }] }];
   function http(path: string, body?: unknown): Promise<any> {
     return new Promise((done, fail) => {
-      const req = request({ socketPath, path, method: body ? "POST" : "GET", headers: { "content-type": "application/json" } }, (res) => {
+      const req = request({ socketPath, path, method: body ? "POST" : "GET", headers: { "content-type": "application/json", "x-ovis-branch": "1" } }, (res) => {
         let text = "";
         res.setEncoding("utf8");
         res.on("data", (chunk) => { text += chunk; });
@@ -40,7 +43,7 @@ test("unmodified Ovis integration relays state, required-answer rejection, submi
   try {
     await ovis.start({ hasUI: true, sessionManager: {
       getSessionFile: () => sessionFile,
-      getBranch: () => [{ type: "message", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "ask_user", id: "call" }] } }],
+      getBranch: () => [{ id: "leaf", type: "message", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "ask_user", id: "call" }] } }],
     } });
     const pending = remote.run("call", questions, (signal) => new Promise<AskUserResult>((done) => {
       signal.addEventListener("abort", () => done({ questions, answers: [], cancelled: true }), { once: true });
@@ -51,7 +54,10 @@ test("unmodified Ovis integration relays state, required-answer rejection, submi
     assert.equal(state.flows.length, 1);
     const flow = state.flows[0];
     assert.equal(flow.questions[0].required, true);
-    const submit = (response: unknown, overrides = {}) => http("/v1/submit", { flowId: flow.flowId, createdAt: flow.createdAt, sessionFile, response, ...overrides });
+    const submit = (response: unknown, overrides = {}) => http("/v1/submit", {
+      flowId: flow.flowId, createdAt: flow.createdAt, sessionFile, generation: state.selection.generation, response, ...overrides,
+    });
+    assert.equal((await submit({ kind: "cancel" }, { generation: "stale" })).error, "flow_not_found");
     assert.equal((await submit({ kind: "cancel" }, { createdAt: flow.createdAt - 1 })).error, "flow_not_found");
     assert.equal((await submit({ kind: "cancel" }, { sessionFile: "/other/session.jsonl" })).error, "flow_not_found");
     assert.equal((await submit({ kind: "answer", mode: "submit", answers: {} })).error, "invalid_answer");

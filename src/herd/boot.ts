@@ -572,8 +572,7 @@ export async function waitForJobIdle(opts: {
     }
   }
 
-  // Stall clock, not job wall-clock: only working slides it, not user prompts.
-  // A 10min local review must not free the GPU seat under itself.
+  // Only active work and an explicit Pi command approval hold the seat without a stall timeout.
   while (true) {
     if (opts.herdr.kind === "core") signal = deadlineSignal(deadline - Date.now(), opts.signal);
     if (signal?.aborted) throw new Error("Aborted");
@@ -589,7 +588,7 @@ export async function waitForJobIdle(opts: {
     const status = normalizeStatus(pane.agent_status);
     observe(status);
     if (status === "working" || status === "blocked") sawBusy = true;
-    if (status === "working") {
+    if (status === "working" || (status === "blocked" && "command_approval" in pane && pane.command_approval)) {
       deadline = Date.now() + timeoutMs;
       if (opts.herdr.kind === "core") signal = deadlineSignal(timeoutMs, opts.signal);
     }

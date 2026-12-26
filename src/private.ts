@@ -156,6 +156,54 @@ const SECRET_PATTERNS: SecretPattern[] = [
   },
 ];
 
+const HEADER_NAME = "(?:authorization|proxy-authorization|cookie|set-cookie|x-auth-token|x-api-key|api-key)";
+const HEADER_KEY = new RegExp(`^${HEADER_NAME}$`, "i");
+const HEADER_MARKER = "[PRIVATE:HTTP credential]";
+const HEADER_IN_TEXT = new RegExp(HEADER_NAME, "i");
+const QUOTED_HEADER_VALUE = String.raw`(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')`;
+const HEADER_ARRAY = String.raw`\[\s*${QUOTED_HEADER_VALUE}(?:\s*,\s*${QUOTED_HEADER_VALUE})*\s*\]`;
+const HEADER_ITEMS = new RegExp(QUOTED_HEADER_VALUE, "g");
+const HEADER_LIST_NAME = "(?:raw|request|response)?headers";
+const HEADER_LIST_KEY = new RegExp(`^${HEADER_LIST_NAME}$`, "i");
+const HEADER_LIST = new RegExp(String.raw`("${HEADER_LIST_NAME}"\s*:\s*)(\[(?:${QUOTED_HEADER_VALUE}|${HEADER_ARRAY}|[^"'\[\]])*\])`, "gi");
+// A log string may end after a space or '='. Don't mistake its closing JSON quote for a new value.
+const NOT_JSON_END = String.raw`(?!"\s*[,}\]])`;
+const HEADER_PREFIX = String.raw`${HEADER_NAME}[ \t]*:[ \t]*`;
+const HEADER_FIELD = new RegExp(
+  String.raw`(?<![\w-])(["']${HEADER_NAME}["']\s*:\s*|${HEADER_PREFIX}${NOT_JSON_END})(${QUOTED_HEADER_VALUE}|${HEADER_ARRAY})` +
+  // Decode escaped log strings before matching lines so embedded JSON and newlines keep their meaning.
+  String.raw`|("[^"\\\r\n]*\\.(?:\\.|[^"\\\r\n])*")` +
+  String.raw`|((?<quote>\\?["'])${HEADER_PREFIX})((?:(?!\k<quote>)(?:\\.|[^\\\r\n]))*)` +
+  String.raw`|(?<![\w-])(${HEADER_PREFIX})((?:[^"\\\r\n]|\\.|(?<=[= \t])${NOT_JSON_END}"[^"\r\n]*")+)`, "gi",
+);
+
+function maskHeader(value: string): string {
+  if (!value.trim() || WHOLE_MARKER.test(value.trim())) return value;
+  return /^Bearer\s/i.test(value) ? "[PRIVATE:Bearer Token]" : HEADER_MARKER;
+}
+
+// Fetch tuples, Node rawHeaders and HAR name/value entries. Only inspect named header lists.
+function maskHeaderList(list: unknown[]): number {
+  let count = 0;
+  const mask = (name: unknown, value: string) => {
+    if (typeof name !== "string" || !HEADER_KEY.test(name)) return value;
+    const masked = maskHeader(value);
+    if (masked !== value) count++;
+    return masked;
+  };
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    if (Array.isArray(entry) && typeof entry[1] === "string") entry[1] = mask(entry[0], entry[1]);
+    else if (entry && typeof entry === "object" && "name" in entry && "value" in entry && typeof entry.value === "string") {
+      entry.value = mask(entry.name, entry.value);
+    } else if (typeof entry === "string" && typeof list[i + 1] === "string") {
+      list[i + 1] = mask(entry, list[i + 1] as string);
+      i++;
+    }
+  }
+  return count;
+}
+
 const SECRET_FIELD_NAME =
   "(?:[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY)|password|passwd|secret|token|api[_-]?key|access[_-]?token|client[_-]?secret|private[_-]?key)";
 const JSON_SECRET_FIELD_NAME =
@@ -264,6 +312,35 @@ function redactSecretFields(text: string): RedactionResult {
   let count = 0;
   let result = text;
   const marker = `${PRIVATE_MARKER}Generic Password Field]`;
+
+  const maskHeaders = (input: string): string => input.replace(HEADER_LIST, (match, prefix, array) => {
+    let list: unknown[];
+    try { list = JSON.parse(array); } catch { return match; }
+    const changes = maskHeaderList(list);
+    count += changes;
+    return changes ? prefix + JSON.stringify(list) : match;
+  }).replace(HEADER_FIELD, (match, field, quoted, encoded, arg, _delimiter, content, line, raw) => {
+    if (encoded) {
+      if (!HEADER_IN_TEXT.test(encoded)) return match;
+      let value: string;
+      try { value = JSON.parse(encoded); } catch { return `"${maskHeaders(match.slice(1, -1))}"`; }
+      const masked = maskHeaders(value);
+      return masked === value ? match : JSON.stringify(masked);
+    }
+    if (quoted) return field + quoted.replace(HEADER_ITEMS, (item: string) => {
+      const value = item.slice(1, -1);
+      const masked = maskHeader(value);
+      if (masked !== value) count++;
+      return item[0] + masked + item[0];
+    });
+    const value = content ?? raw;
+    const masked = maskHeader(value);
+    if (masked === value) return match;
+    count++;
+    return (arg ?? line) + masked;
+  });
+
+  if (HEADER_IN_TEXT.test(result)) result = maskHeaders(result);
 
   const redactQuoted = (pattern: RegExp, quote: '"' | "'"): void => {
     pattern.lastIndex = 0;
@@ -409,23 +486,47 @@ export function redactForCloud(
   return { redacted: result, count };
 }
 
+/** Joining blocks can reveal a credential that independent masking missed, including just its tail. */
+export function splitCredential(parts: string[]): string | undefined {
+  if (parts.length < 2) return;
+  const joined = redactForCloud(parts.join(""));
+  if (!joined.count) return;
+  const separate = parts.map(part => redactForCloud(part).redacted).join("");
+  if (joined.redacted === separate) return;
+  // Joining can also hide a match. Preserve lines where both masking orders agree.
+  const masked = redactForCloud(separate).redacted;
+  if (masked === joined.redacted) return masked;
+  const lines = masked.split("\n"), other = joined.redacted.split("\n");
+  const marker = "[PRIVATE:ambiguous credential across user text blocks]";
+  return lines.length !== other.length ? marker : lines.map((line, i) => line === other[i] ? line : marker).join("\n");
+}
+
 export function hasPrivateMarker(text: string): boolean {
   return text.includes(PRIVATE_MARKER) || text.includes("[REDACTED:");
 }
 
-function redactStringField(record: Record<string, unknown>, key: string): boolean {
+function redactStringField(record: Record<string, unknown>, key: string, header: boolean): boolean {
   const value = record[key];
   if (typeof value !== "string") return false;
-  const redacted = redactForCloud(value).redacted;
+  const redacted = header ? maskHeader(value) : redactForCloud(value).redacted;
   if (redacted === value) return false;
   record[key] = redacted;
   return true;
 }
 
-function redactObjectStrings(value: unknown, providerBlocks: Set<unknown>): boolean {
+function redactObjectStrings(value: unknown, providerBlocks: Set<unknown>, headerValues = false): boolean {
   if (!value || typeof value !== "object") return false;
   let changed = false;
   const record = value as Record<string, unknown>;
+  if (record.role === "user" && Array.isArray(record.content)) {
+    const blocks = record.content.filter(b => (b?.type === "text" || b?.type === "input_text") && typeof b.text === "string");
+    const masked = splitCredential(blocks.map(b => b.text));
+    if (masked !== undefined) {
+      blocks[0].text = masked;
+      for (const block of blocks.slice(1)) block.text = "\n[PRIVATE:continuation]";
+      changed = true;
+    }
+  }
   const signedThinking = record.type === "thinking" &&
     [record.signature, record.thinkingSignature].some(value => typeof value === "string" && value.length > 0);
   for (const [key, child] of Object.entries(record)) {
@@ -438,10 +539,12 @@ function redactObjectStrings(value: unknown, providerBlocks: Set<unknown>): bool
       ((record.type === "toolCall" || record.type === undefined) && key === "thoughtSignature") ||
       (record.thought === true && record.thoughtSignature && key === "text")
     )) continue;
+    const header = headerValues || HEADER_KEY.test(key);
     if (typeof child === "string") {
-      changed = redactStringField(record, key) || changed;
+      changed = redactStringField(record, key, header) || changed;
     } else {
-      changed = redactObjectStrings(child, providerBlocks) || changed;
+      if (Array.isArray(child) && HEADER_LIST_KEY.test(key) && maskHeaderList(child)) changed = true;
+      changed = redactObjectStrings(child, providerBlocks, header && Array.isArray(child)) || changed;
     }
   }
   return changed;

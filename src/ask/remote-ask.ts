@@ -1,5 +1,6 @@
 /** Ovis's existing @eko24ive/pi-ask v1 event contract; no transport of our own. */
 import { randomUUID } from "node:crypto";
+import { isCommandApproval } from "./herdr-attention.ts";
 import type { Answer, AskUserResult, Question } from "./types.ts";
 
 export const PI_ASK_EVENTS = {
@@ -111,7 +112,11 @@ export function createRemoteAsk(events: EventBus) {
         events.emit(PI_ASK_EVENTS.started, {
           version: 1, flowId, toolCallId, source: "ask_user", title: "Ask User", createdAt: Date.now(),
           questions: questions.map((q) => ({
-            id: q.id, label: q.displayTab, prompt: [q.header, q.prompt].filter(Boolean).join("\n\n"),
+            id: q.id, label: q.displayTab,
+            // Ovis collapses whitespace in plain questions. Mark command breaks and preserve indentation.
+            prompt: isCommandApproval(q) && q.prompt
+              ? `${q.header}\n\n${q.prompt.replace(/ {2,}/g, spaces => "\u00a0".repeat(spaces.length)).replaceAll("\n", " ↵\n")}`
+              : [q.header, q.prompt].filter(Boolean).join("\n\n"),
             type: q.multiSelect ? "multi" : "single", required: q.allowSkip === false,
             options: q.options.map((option, i) => ({ ...option, value: optionValue(i) })),
           })),

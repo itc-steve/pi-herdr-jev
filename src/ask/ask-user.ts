@@ -3,6 +3,8 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
+import { isSudoTicket, type registerOvisSudo } from "../herdr/sudo.ts";
 import {
   AskUserParams,
   AskUserResultView,
@@ -28,10 +30,10 @@ const ASK_USER_PROMPT_GUIDELINES = [
 
 const NOOP_EVENTS = { on: () => () => {}, emit: () => {} };
 
-export function registerAskUser(pi: ExtensionAPI): { dispose(): void } {
+export function registerAskUser(pi: ExtensionAPI, approveSudo?: ReturnType<typeof registerOvisSudo>["approve"]): { dispose(): void } {
   const remote = createRemoteAsk(pi.events ?? NOOP_EVENTS);
   pi.on("session_shutdown", () => remote.dispose());
-  pi.registerTool({
+  pi.registerTool<typeof AskUserParams, AskUserResult | { exitCode: number }>({
     name: "ask_user",
     label: "Ask User",
     description: ASK_USER_DESCRIPTION,
@@ -48,6 +50,11 @@ export function registerAskUser(pi: ExtensionAPI): { dispose(): void } {
         return errorResult("Error: No questions provided");
       }
 
+      const ticket = params.questions[0]?.header;
+      if (isSudoTicket(ticket)) {
+        if (!approveSudo) throw new Error("Sudo unavailable. Nothing ran.");
+        return approveSudo(toolCallId, ticket, signal, ctx, remote);
+      }
       const questions = sanitizeQuestions(params.questions);
       const result = await remote.run(toolCallId, questions,
         (panelSignal, onResult) => runAskUserPanel(ctx, questions, panelSignal, onResult), signal);
@@ -60,6 +67,10 @@ export function registerAskUser(pi: ExtensionAPI): { dispose(): void } {
     },
 
     renderResult(result, options, theme, context) {
+      if (isSudoTicket(context.args?.questions?.[0]?.header)) {
+        const status = result.content[0];
+        return new Text(status?.type === "text" ? status.text : "", 0, 0);
+      }
       const questions = (context.args?.questions ?? []).map(
         (question: { header: string; tab: string }, index: number) => ({
           ...question,

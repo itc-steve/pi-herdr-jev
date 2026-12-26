@@ -51,6 +51,13 @@ it("protects summary, system, structured and split-text boundaries even when pri
   safe(tool);
   assert.ok(!JSON.stringify(tool).includes(secret.slice(12)));
   assert.doesNotMatch(JSON.stringify(tool), /Private data withheld|private=true|spawn/);
+  const headers = { CoOkIe: "sid=FixtureOnly", "set-cookie": ["a=FixtureOnly", "b=FixtureOnly"], Authorization: "Basic FixtureOnly", "X-Auth-Token": "FixtureOnly", Accept: "text/plain" };
+  const masked = await emit("tool_result", { toolName: "synthetic", input: {}, content: [], details: { headers }, structuredContent: { headers } });
+  assert.doesNotMatch(JSON.stringify(masked), /FixtureOnly/);
+  assert.equal(masked.details.headers.Accept, "text/plain");
+  assert.equal(masked.structuredContent.headers["set-cookie"].length, 2);
+  assert.equal(headers.CoOkIe, "sid=FixtureOnly");
+  assert.equal(await emit("before_provider_request", { payload: masked.details }), undefined);
   const upstream = await emit("tool_result", { toolName: "read", input: {}, content: [{ type: "text", text: "[REDACTED:GitHub Token]" }] });
   assert.equal(upstream, undefined, "already masked output needs no per-result instruction");
   const system = await emit("context_with_system", { messages: [{ role: "system", content: [{ ...text }] }] });

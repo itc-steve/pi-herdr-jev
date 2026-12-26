@@ -34,7 +34,8 @@ function context(available: boolean, sensitive = false) {
       const choiceNames = Object.keys(request.questions?.worker?.criteria ?? {});
       const choice = choiceNames.includes("sol") ? "sol" : choiceNames[0];
       return { stopReason: "stop", answers: {
-        preference: preferenceAnswer(request.state.workers.map((w: any) => w.name)), sensitive: { type: "bool", probability: sensitive ? 1 : 0 },
+        ...(request.questions.preference && { preference: preferenceAnswer(request.state.workers.map((w: any) => w.name)) }),
+        sensitive: { type: "bool", probability: sensitive ? 1 : 0 },
         ...(choiceNames.length === 0 ? {} : { worker: { type: "choice", choice, confidence: 1, probabilities: Object.fromEntries(choiceNames.map((name: string) => [name, name === choice ? 1 : 0])) } }),
       } };
     },
@@ -165,7 +166,7 @@ it("sensitive routing uses fallback, public work follows task fit, and Jev sees 
   assert.doesNotMatch(JSON.stringify(c.payload()), /openrouter\/test|"trusted"|Trusted private fallback/);
   assert.equal(state.workers[0].available, false);
   assert.doesNotMatch(JSON.stringify(state), /never-send-file|baseUrl|apiKey|headers|openrouter\//);
-  assert.deepEqual(await createJevRouter().route(cfg, { task: "Synthetic" }, context(false).ctx), admitted("sol", false, "jev-selection", false));
+  assert.deepEqual(await createJevRouter().route(cfg, { task: "Synthetic" }, context(false).ctx), admitted("sol", false, "only-available", false));
   assert.deepEqual(await createJevRouter().route(cfg, { task: "Synthetic" }, context(true).ctx), admitted("sol", false, "jev-selection", true));
 });
 it("an unavailable remote profile is left out of task fit; a user request for it still blocks", async () => {
@@ -174,7 +175,7 @@ it("an unavailable remote profile is left out of task fit; a user request for it
   c.ctx.modelRegistry.find = (provider, id) => provider === "openai-codex" ? undefined : find(provider, id);
   const routed = await createJevRouter().route(parseHerdConfig(raw), { task: "Synthetic broad task" }, c.ctx);
   assert.equal(routed.private, false);
-  assert.equal(Object.hasOwn(c.payload().questions.worker.criteria, "sol"), false);
+  assert.equal(c.payload().questions.worker, undefined);
   assert.equal(c.payload().state.workers.find((w: any) => w.name === "sol").available, false);
   c.ctx.userMessages = { first: "Use sol" };
   c.ctx.hasUI = true;
@@ -195,7 +196,7 @@ it("health deadline bounds an uncooperative probe and malformed sensitive respon
   (timed.ctx as any).localModelProbe = () => new Promise(() => {});
   assert.equal((await createJevRouter().route(cfg, { task: "Synthetic", private: true }, timed.ctx)).worker, "trusted");
   assert.equal(timed.calls(), 0);
-  const floor = context(false, true);
+  const floor = context(true, true);
   const classify = floor.ctx.modelRegistry.classify;
   floor.ctx.modelRegistry.classify = (async (...args: any[]) => {
     const result = await (classify as any)(...args); result.answers.worker.choice = "untrusted"; return result;
@@ -214,7 +215,9 @@ it("records an offline local choice as public trusted fallback without payload d
   for (const allowHostedFallback of [undefined, false, true]) {
     const cfg = parseHerdConfig({ ...raw, private: { ...raw.private, allowHostedFallback } });
     const routed = await createJevRouter().route(cfg, { task: "SYNTHETIC_TASK_PAYLOAD", reads: "SYNTHETIC_READS" }, c.ctx);
-    assert.deepEqual(routed, admitted("trusted", false, "offline-local-trusted-fallback", false, "trusted"));
+    assert.deepEqual(routed.receipt, { worker: "trusted", reason: "offline-local-trusted-fallback", localAvailable: false,
+      fallback: "trusted", requestedWorker: "local", selectedWorker: "local" });
+    assert.equal(routed.private, false);
     assert.doesNotMatch(JSON.stringify(routed), /SYNTHETIC|rationale|probabilit|answers/);
   }
 });

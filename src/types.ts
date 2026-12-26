@@ -57,6 +57,7 @@ export interface HerdDefaults {
 export interface HerdConfig {
   sessionDir: string;
   sessionPolicy: SessionPolicy;
+  sudo: "local" | "all";
   maxModelConcurrent: number; // local seats AND per exact provider/model string
   local: LocalConfig;
   workers: Record<string, WorkerConfig>;
@@ -80,7 +81,11 @@ export interface ResolvedModel {
 /** Content-free admission metadata; execution fields on ManagedJob remain authoritative. */
 export interface RoutingReceipt {
   worker: string;
-  reason: "user-override" | "explicit-private" | "sensitive" | "jev-selection" | "offline-local-trusted-fallback";
+  reason: "user-override" | "explicit-private" | "sensitive" | "jev-selection" | "only-available" | "effort-escalation" | "offline-local-trusted-fallback";
+  /** Public routing only. `worker` always names the admitted worker, including overflow. */
+  requestedWorker?: string;
+  fitWorker?: string;
+  selectedWorker?: string;
   localAvailable: boolean;
   fallback: "trusted" | "capacity" | "none";
 }

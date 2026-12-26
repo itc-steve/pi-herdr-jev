@@ -32,7 +32,7 @@ import { createRun } from "../src/runs.ts";
 import type { HerdMonitor } from "../src/herd/monitor.ts";
 
 function inspectLaunch(command: string) {
-  const keys = ["PI_HERD_WORKER", "PI_HERD_PRIVATE", "PI_HERD_ROOT", "PI_HERD_OWNS", "PI_HERD_FORBID", "PI_HERD_OUTPUT", "PI_HERD_MAILBOX", "PI_HERD_JOB", "PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR", "PI_PROGRAM_STATUS", "OSC7577_TOKEN"];
+  const keys = ["PI_HERD_WORKER", "PI_HERD_PRIVATE", "PI_HERD_ROOT", "PI_HERD_OWNS", "PI_HERD_FORBID", "PI_HERD_OUTPUT", "PI_HERD_MAILBOX", "PI_HERD_JOB", "PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR", "PI_PROGRAM_STATUS", "OSC7577_TOKEN", "JEV_ROUTER_OFF"];
   const script = `console.log(JSON.stringify({argv:process.argv.slice(1),env:Object.fromEntries(${JSON.stringify(keys)}.map(k=>[k,process.env[k]]))}))`;
   // Execute only an inert Node stand-in, not Pi; the shell still parses the real launch.
   return JSON.parse(execFileSync(process.platform === "win32" ? join(process.env.ProgramFiles!, "Git/bin/sh.exe") : "/bin/sh", ["-c", command.replace(" pi --model", ` ${shellQuote(process.execPath)} -e ${shellQuote(script)} -- --model`)], {
@@ -40,7 +40,7 @@ function inspectLaunch(command: string) {
     env: {
       PATH: process.env.PATH,
       SystemRoot: process.env.SystemRoot,
-      MSYS_NO_PATHCONV: "1",
+      MSYS_NO_PATHCONV: "1", JEV_ROUTER_OFF: "0",
       PI_HERD_PRIVATE: "1", PI_HERD_WORKER: "stale", PI_HERD_ROOT: "/stale",
       PI_HERD_OWNS: '["stale"]', PI_HERD_FORBID: '["stale"]', PI_HERD_OUTPUT: "/stale/report.md",
       PI_HERD_MAILBOX: "/stale/mailbox", PI_HERD_JOB: "stale",
@@ -627,6 +627,7 @@ describe("private spawn contract", () => {
     assert.ok(command.startsWith("env -u PI_HERD_PRIVATE"));
     const { env, argv } = inspectLaunch(command);
     assert.equal(env.PI_HERD_WORKER, "1");
+    assert.equal(env.JEV_ROUTER_OFF, "1");
     assert.equal(env.PI_HERD_PRIVATE, "1");
     assert.equal(env.PI_PROGRAM_STATUS, "1");
     assert.equal(env.PI_CODING_AGENT_DIR, resolve(getAgentDir()));
@@ -712,6 +713,7 @@ describe("private spawn contract", () => {
     assert.equal(env.OSC7577_TOKEN, undefined);
     assert.ok(!argv.includes("--agent-dir"), "worker launches pass the profile via the environment, not --agent-dir");
     assert.equal(env.PI_HERD_WORKER, "1");
+    assert.equal(env.JEV_ROUTER_OFF, "1");
     assert.equal(env.PI_HERD_PRIVATE, undefined);
     assert.equal(env.PI_HERD_MAILBOX, undefined);
     assert.equal(env.PI_HERD_JOB, undefined);

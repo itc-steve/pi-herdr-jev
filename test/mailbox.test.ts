@@ -63,6 +63,7 @@ it("scopes peers and logs, rejects unknown/booting recipients and unsafe input",
   assert.throws(() => box.send("frontend", "backend", " "), /empty/);
   assert.throws(() => box.send("frontend", "backend", "é".repeat(MAX_MESSAGE_BYTES)), /bytes/);
   assert.throws(() => box.send("frontend", "backend", "[PRIVATE:withheld]"), /private/i);
+  assert.throws(() => box.send("frontend", "backend", "Authorization: Basic FixtureOnly"), /private/i);
   assert.throws(() => box.send("frontend", "backend", `ghp_${"Q".repeat(36)}`), /private/i);
   box.send("parent", "backend", "Parent note");
   assert.equal(box.messages("frontend").length, 0);

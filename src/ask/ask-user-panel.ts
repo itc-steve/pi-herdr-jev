@@ -58,7 +58,7 @@ import {
   truncForDisplay,
   wrapTab,
 } from "./helpers.ts";
-import { withHerdrBlocked } from "./herdr-attention.ts";
+import { commandApprovalStatus, isCommandApproval, withHerdrBlocked } from "./herdr-attention.ts";
 import { AskUserParams } from "./schema.ts";
 import {
   type Answer,
@@ -797,7 +797,7 @@ export class AskUserPanel implements Component, Focusable {
 
     // ── Prompt body ──
     if (q?.prompt) {
-      for (const w of wrapTextWithAnsi(th.fg("muted", q.prompt), innerW - 2))
+      for (const w of wrapTextWithAnsi(th.fg(isCommandApproval(q) ? "text" : "muted", q.prompt), innerW - 2))
         lines.push(row(` ${w}`));
     }
     // 空行分隔 header/prompt 与 options，无条件添加。
@@ -931,6 +931,9 @@ export class AskUserPanel implements Component, Focusable {
       // Header row: cursor + marker + title.
       const marker = th.fg(headerColor, `${i + 1}.`);
       lines.push(row(` ${prefix}${marker} ${th.fg(headerColor, q.header)}`));
+      if (isCommandApproval(q) && q.prompt) {
+        for (const line of wrapTextWithAnsi(th.fg("text", q.prompt), maxW)) lines.push(row(`${bodyIndent}${line}`));
+      }
       // Answer row: reuse the description renderer's indent/wrap, fed the
       // formatted answer text. Skipped/custom/multi-select all flow through
       // formatAnswerText, so the coloring matches the option screen.
@@ -1309,7 +1312,9 @@ export async function runAskUserPanel(
   onResult?: (result: AskUserResult) => void,
 ): Promise<AskUserResult> {
   const cancelled: AskUserResult = { questions, answers: [], cancelled: true };
-  return withHerdrBlocked("Waiting for your answer", async () => {
+  const blocked = questions.length === 1 && isCommandApproval(questions[0]!)
+    ? commandApprovalStatus : { kind: "question", message: "Waiting for your answer" } as const;
+  return withHerdrBlocked(blocked.message, async () => {
     if (signal?.aborted) return cancelled;
     let close: (() => void) | undefined;
     try {
@@ -1337,6 +1342,7 @@ export async function runAskUserPanel(
         {
           // overlay:false → bottom editorContainer slot; transcript stays visible above.
           overlay: false,
+          blocked,
         },
       );
       // custom() can return undefined in non-TUI modes

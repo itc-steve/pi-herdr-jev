@@ -241,6 +241,88 @@ describe("redactForCloud", () => {
     });
   }
 
+  it("masks HTTP credentials in logs, shell arguments and JSON without swallowing neighboring fields", () => {
+    const sample = "SyntheticHeaderValue";
+    for (const name of ["Authorization", "Proxy-Authorization", "Cookie", "sEt-CoOkIe", "X-Auth-Token", "X-Api-Key", "Api-Key"]) {
+      const value = name.toLowerCase().includes("cookie") ? `sid=${sample}; other=${sample}` : `Basic ${sample}`;
+      for (const input of [`${name}: ${value}\r\nNext: keep`, `curl -H '${name}: ${value}' keep`,
+        JSON.stringify({ headers: { [name]: value + '"escaped', other: "keep" } }),
+        JSON.stringify({ log: `fixture ${name}: ${value}`, next: "keep" }),
+        `curl -H "${name}: \\x20${sample}" keep`, // A shell escape, not valid JSON.
+        JSON.stringify({ command: `curl -H "${name}: ${value}" keep` }),
+        JSON.stringify({ command: `curl -H "${name}: a=\\"${sample}\\"; b=${sample}" keep` }),
+        JSON.stringify({ [name]: `]${sample}`, next: "keep" })]) {
+        const { redacted, count } = redactForCloud(input);
+        assert.equal(count, 1, name);
+        assert.ok(!redacted.includes(sample));
+        assert.ok(redacted.includes("keep"));
+        if (input.startsWith("{")) JSON.parse(redacted);
+        assert.deepEqual(redactForCloud(redacted), { redacted, count: 0 });
+      }
+    }
+    for (const value of [`sid="${sample}"; other=${sample}`, `sid=${sample}; `, `sid=${sample}; empty=`]) {
+      const log = JSON.stringify({ log: `fixture Cookie: ${value}`, next: "keep" });
+      assert.deepEqual(JSON.parse(redactForCloud(log).redacted), { log: "fixture Cookie: [PRIVATE:HTTP credential]", next: "keep" });
+    }
+    const empty = JSON.stringify({ log: "Authorization: ", next: "keep" });
+    assert.deepEqual(redactForCloud(empty), { redacted: empty, count: 0 });
+    assert.doesNotMatch(redactForCloud(`Authorization: Basic "${sample}"`).redacted, /SyntheticHeaderValue/);
+    const cookies = redactForCloud(JSON.stringify({ "Set-Cookie": [`a=${sample}`, `b=${sample}`], next: 1 }, null, 2));
+    assert.equal(cookies.count, 2);
+    assert.deepEqual(JSON.parse(cookies.redacted), { "Set-Cookie": ["[PRIVATE:HTTP credential]", "[PRIVATE:HTTP credential]"], next: 1 });
+    assert.equal(redactForCloud(cookies.redacted).count, 0);
+    const prose = "Review cookie handling and authorization.\nNot-Cookie: keep\nCookie: [REDACTED:example]";
+    assert.deepEqual(redactForCloud(prose), { redacted: prose, count: 0 });
+    assert.doesNotMatch(redactForCloud(`Cookie: [PRIVATE:example]; sid=${sample}`).redacted, /SyntheticHeaderValue/);
+  });
+
+  it("masks credentials in JSON-encoded log fields without changing neighbors or existing markers", () => {
+    const canary = 'Synthetic"LogValue';
+    const headers = { "Proxy-Authorization": `Basic ${canary}`, "Set-Cookie": [`sid=${canary}`, "[REDACTED:example]"] };
+    const input = JSON.stringify({ log: JSON.stringify({ headers, detail: "keep" }, null, 2), next: "keep" });
+    const { redacted, count } = redactForCloud(input);
+    assert.equal(count, 2);
+    const outer = JSON.parse(redacted);
+    assert.equal(outer.next, "keep");
+    assert.deepEqual(JSON.parse(outer.log), { headers: {
+      "Proxy-Authorization": "[PRIVATE:HTTP credential]", "Set-Cookie": ["[PRIVATE:HTTP credential]", "[REDACTED:example]"],
+    }, detail: "keep" });
+    assert.deepEqual(redactForCloud(redacted), { redacted, count: 0 });
+  });
+
+  it("masks header pairs, raw header lists and name/value records in JSON and structured metadata", () => {
+    const name = "CoOkIe", value = 'sid="FixtureOnly"';
+    const data = {
+      headers: [[name, value], ["Accept", "keep"]],
+      rawHeaders: ["Accept", "keep", "Proxy-Authorization", "Basic FixtureOnly"],
+      responseHeaders: [{ value, name: "Set-Cookie" }, { name: "Content-Type", value: "keep" }],
+      options: [[name, "keep"]],
+    };
+    const expected = structuredClone(data);
+    expected.headers[0]![1] = expected.rawHeaders[3] = expected.responseHeaders[0]!.value = "[PRIVATE:HTTP credential]";
+    for (const indent of [0, 2]) {
+      const { redacted, count } = redactForCloud(JSON.stringify(data, null, indent));
+      assert.equal(count, 3);
+      assert.deepEqual(JSON.parse(redacted), expected);
+      assert.deepEqual(redactForCloud(redacted), { redacted, count: 0 });
+    }
+    assert.equal(redactProviderPayload(data), true);
+    assert.deepEqual(data, expected);
+    assert.equal(redactProviderPayload(data), false);
+  });
+
+  it("keeps instructions on later lines of serialized header logs", () => {
+    for (const prefix of ["", "fixture "]) {
+      const header = `${prefix}Cookie`;
+      const next = "\r\nKeep this assignment private.";
+      const log = JSON.stringify({ text: `${header}: sid=SyntheticLogValue${next}`, next: "keep" });
+      const { redacted, count } = redactForCloud(log);
+      assert.equal(count, 1);
+      assert.deepEqual(JSON.parse(redacted), { text: `${header}: [PRIVATE:HTTP credential]${next}`, next: "keep" });
+      assert.deepEqual(redactForCloud(redacted), { redacted, count: 0 });
+    }
+  });
+
   it("redacts quoted JSON secret fields without leaking their values", () => {
     const values = {
       password: ["super", "secret", "12345"].join(""),
@@ -583,6 +665,23 @@ describe("redactContextMessages", () => {
       "context-content-value",
     ]) {
       assert.ok(!serialized.includes(value));
+    }
+  });
+
+  it("masks a credential across user text blocks without disturbing images or other messages", () => {
+    for (const parts of [["Coo", "kie: sid=FixtureOnly"], ["Cookie" + ": sid=", "FixtureOnly"],
+      ["Authorization" + ": Bear", "er FixtureOnly"], ["ghp_" + "Q".repeat(12), "Q".repeat(24)]]) {
+      const image = { type: "image", data: "keep" };
+      const text = [...parts, "\nKeep this private."].map(text => ({ type: "text", text }));
+      const user = { role: "user", content: [...text, image] };
+      const safe = { role: "user", content: [{ type: "text", text: "one" }, { type: "text", text: "two" }] };
+      const original = structuredClone(safe);
+      assert.equal(redactContextMessages([safe, user]), true);
+      assert.doesNotMatch(JSON.stringify(user), /FixtureOnly|Q{12}/);
+      assert.match(JSON.stringify(user), /Keep this private/);
+      assert.deepEqual(user.content.at(-1), image);
+      assert.deepEqual(safe, original);
+      assert.equal(redactContextMessages([safe, user]), false);
     }
   });
 

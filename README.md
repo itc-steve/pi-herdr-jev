@@ -4,13 +4,13 @@
 
 Give separate parts of a coding task to workers without leaving your main Pi conversation. Each worker gets a background Herdr/Ovis tab and a report to return. You can watch both workers, check the changes, and decide when a dependent review may start.
 
-Quick install (Node 22.19+, Pi 1.8.0+ and the Ovis plugin; use **Pi 1.10.0+** for the bundled GPT-6.3 Astra model):
+Quick install of the latest tagged release (Node 22.19+, Pi 1.8.0+ and the Ovis plugin; use **Pi 1.10.0+** for the bundled GPT-6.3 Astra model):
 
 ```sh
-pi install git:github.com/itc-steve/pi-herdr-jev@v0.0.5
+pi install git:github.com/itc-steve/pi-herdr-jev@v0.0.6
 ```
 
-**Upgrading?** v0.0.5 needs no `herd.json` changes. Finish active jobs before reloading Pi with `/reload` or starting a fresh session. If upgrading from before v0.0.4, [review your worker and private fallback settings](#4-configure-herd).
+**Upgrading to v0.0.6?** No `herd.json` changes are required. Finish active jobs before reloading Pi with `/reload` or starting a fresh session. If upgrading from before v0.0.4, [review your worker and private fallback settings](#4-configure-herd).
 
 ## What the pieces do
 
@@ -21,6 +21,7 @@ pi install git:github.com/itc-steve/pi-herdr-jev@v0.0.5
 | Herd (`herd` tool) | Starts workers, queues jobs, reserves edit paths and collects reports. |
 | Jev | TypeSafe's **hosted** classifier; checks sensitivity and picks among public profiles for jobs not marked private. |
 | `herdr` tool | Inspects and controls existing terminals; it does not assign worker jobs. |
+| `ovis_sudo` tool | Requests your approval for one local root command in an interactive Linux Herdr/Ovis terminal. |
 
 Workers open in background tabs. Public and private jobs use the parent’s Pi profile, including its extensions, MCP servers and deferred tool discovery. Herd preserves the parent CLI’s tool filters and explicit extensions, then selects the parent’s active tools among those registered in the worker. Each worker starts a fresh session: deferred tools remain discoverable, project settings and trust follow its working directory, and tools created only in the parent’s memory cannot be copied. Your main model stays unchanged.
 
@@ -37,6 +38,7 @@ A writer declares its edit paths in `owns=` and returns a report at `output=`. C
 ## Privacy: read this first
 
 - **Explicit private jobs bypass Jev.** Herd checks the configured primary without sending the task or conversation to a classifier. On *other* spawns, hosted Jev receives filtered task text, first/latest user context (including the latest confirmed `ask_user` answer), and public profile descriptions. This happens before Jev can flag sensitive work. Give private workers file references; don’t put originals in chat.
+- **Using [pi-jev-model-router](https://github.com/da-vinci-noob/pi-jev-model-router) too?** Herd sets `JEV_ROUTER_OFF=1` in managed workers so that extension won't automatically reclassify handoffs or switch models. This does not affect the parent, disable explicit classifier tools or isolate other extensions. Use only approved tools and extensions for private work.
 - **Private hosted fallback is off in new configs.** The shipped `private.allowHostedFallback: false` makes private jobs queue when Qwen is healthy but busy, and blocks private dispatch when it is unavailable. DeepSeek Flash via OpenRouter remains a public overflow profile. Explicitly set `private.allowHostedFallback: true` to let it receive original private tasks. Existing configs omitting this field keep their prior behavior and are never rewritten. The name `local` is a trust declaration, not proof that its endpoint is local. Hosted fallback is **not local privacy**; Herd does not enable or verify zero-data-retention (ZDR). OpenRouter settings do not cover TypeSafe Jev or unrelated services.
 - Redaction covers recognized patterns in supported text/context hooks, not every possible secret, image, encoding, shell stream or extension. Raw session files and logs may still contain sensitive data. A redaction marker is not proof of containment.
 - **A placeholder is not a routing instruction.** If you request private execution, or Jev cannot confidently rule out a need for confidential originals, Herd uses only trusted workers. Otherwise, Jev selects by task fit or your stated worker preference.
@@ -119,6 +121,7 @@ Back up an existing `herd.json` before editing. To adopt the new Codex profiles 
 
 ```json
 {
+  "sudo": "local",
   "workers": {
     "local": {
       "model": "sglang/RadixArk/Qwen4-35B-A3B-NVFP4",
@@ -161,9 +164,30 @@ Use `provider/model-id` exactly. `thinking` must be supported by Pi; workers sha
 
 The local availability check requests `/models` without credentials and requires an exact model-ID match. A protected model-list endpoint is treated as unavailable. Herd checks capacity at admission. Public jobs routed to a busy primary overflow to its registered fallback; if that fallback is full, they queue there. Private jobs do the same only when `allowHostedFallback` is true (or omitted in an existing config). With `false`, explicit-private and inferred-sensitive jobs queue on a healthy busy primary and block when it is offline; no private originals are dispatched to the fallback. Lane and dependency waits alone do not trigger overflow. Without a usable fallback, a healthy primary queues work and an unavailable private primary blocks it. Herd checks the admitted worker and model against current private permissions again before sending a queued task or follow-up. Revoking access blocks the next send; it cannot recall what a provider has already received. Jobs are never automatically replayed elsewhere.
 
+### 5. Sudo in Ovis (Linux)
+
+`ovis_sudo` ships in the extension. Native Windows Pi does not register it, intercept sudo commands or trigger UAC, even with `"sudo": "all"`. Pi running under Linux in WSL targets Linux, not Windows elevation. There is no extra installer, `AGENTS.md` edit, password helper or sudoers change. Finish active jobs, then run `/reload` or start a new Pi session in Ovis. Set the top-level `sudo` key in the active `herd.json`:
+
+| Value | Models that can request approval |
+| --- | --- |
+| `"local"` (default when omitted) | The exact `local` model and the configured `private.fallback` model, including a hosted fallback. Legacy `private.workers` entries after the first count as fallbacks. |
+| `"all"` | Any selected Pi model. |
+
+This applies to the main session and workers in their own terminals. It does **not** grant private data access, change routing or enable private hosted failover. A hosted fallback remains hosted. The rule only permits asking; each invocation needs a separate decision, including on passwordless systems.
+
+`ovis_sudo` stages the command without running it. The model must make the returned `ask_user` call alone next. Ovis Chat only binds a card to a live top-level `ask_user` call. Pi builds the card from the staged command, not the model's wording. Answer once in Chat or Terminal; the other prompt closes. A different call, model switch or session change invalidates the request.
+
+For a smoke check, ask an eligible model to **use `ovis_sudo` with `argv=["/usr/bin/id","-u"]` to verify root access**. Check the model, reason, working directory and exact arguments. **Deny** is first and selected by default in Terminal. Only clicking or selecting **Run once as root** authorizes the command; typing it does not. If authentication is needed, use Ovis’s masked sudo field or the actual sudo prompt in Terminal. Never enter passwords in chat, `ask_user` or tool arguments. If the prompt is missing or unclear, switch to Terminal and cancel rather than guessing.
+
+Pi pauses while `/usr/bin/sudo -k --` runs the reviewed arguments directly, without a shell. This ignores cached credentials and does not refresh them. The command's output stays in the terminal; only the exit status goes back to the model. The request itself is part of Pi history, so keep secrets out of it. The direct `bash`/`herdr run` sudo check is a routing guard, **not a sandbox**: shell scripts and other tools can still run programs. Review every command as root-capable and never approve an untrusted script.
+
 ## Everyday use
 
 Describe the task. For public jobs, Jev picks by task fit unless you request a worker or effort in chat. For example: **“Use Astra 6.3 medium for the implementation and Astra 6.3 xhigh for the review.”** A request for the “smartest” worker means the highest configured effort tier, not a benchmark. Jev receives the first and latest user context; a later applicable instruction wins, so repeat a preference from an intervening turn if it matters. Neither a model preference nor a public-data declaration overrides the privacy rules.
+
+Herd checks sensitivity on every non-private spawn that reaches Jev. It asks about preference only with user context and about task fit only with at least two available profiles. With one available profile and no override, the public receipt says `only-available`; the privacy check still applies. The task limit is 16,000 characters. The complete redacted classifier input (state and questions) must fit 64 KiB of UTF-8 JSON. Herd stops before classification if the input is too large or a credential might span user text blocks. If this happens, start a fresh session with sanitized context.
+
+In `herd spawn` and `herd status`, `worker` is the admitted profile. Public receipts also show `requested` for a user preference, `fit` when a different Jev choice was overridden, and `selected` when a fallback changed the destination. For example, `worker=deepseek … requested=local … selected=local … fallback=capacity` means a public request for local execution overflowed to DeepSeek. Private receipts do not include the public choices.
 
 Pi uses these **tool actions** with their real parameters, not shell commands:
 
@@ -216,6 +240,10 @@ npm pack --dry-run --ignore-scripts
 ```
 
 `test:latest` updates this checkout’s development dependencies (including Pi’s npm `latest` release), then typechecks and runs the suite. It updates `package-lock.json`, not your global Pi installation. To reproduce the recorded release instead, use `npm ci --ignore-scripts`, `npm run typecheck`, and `npm test`.
+
+From a source checkout, `node --experimental-strip-types --test test/routing-eval.test.ts` replays synthetic answers against legacy and shipped profiles. It compares the current policy with a benchmark-only rule: when the top two are less than 0.15 apart, consider the higher effective effort on the same provider/model. It does not measure live accuracy. The existing `sol`/`sol_high` exception is not extended to Astra.
+
+**Optional, paid:** `node --experimental-strip-types test/live-routing.ts` sends synthetic prompts to hosted Jev and reports target matches, privacy and preference misses, Astra xhigh selections, latency and reported tokens. It simulates worker availability, starts no workers and is not part of `npm test`.
 
 For a release check with two real writers and an acceptance-gated reviewer, follow the [opt-in live smoke procedure](docs/release-smoke.md) from a source checkout. It may use paid providers and does not run in `npm test`.
 

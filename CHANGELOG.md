@@ -2,12 +2,13 @@
 
 Fork changes to `pi-herdr-jev` are listed first. The original pi-herdr history below is retained as provenance, not claimed as new fork authorship.
 
-Released tags in this repository: [`v0.0.2`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.2) · [`v0.0.3`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.3) · [`v0.0.4`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.4) · [`v0.0.5`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.5) · [diff v0.0.4…v0.0.5](https://github.com/itc-steve/pi-herdr-jev/compare/v0.0.4...v0.0.5).
+Released tags in this repository: [`v0.0.2`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.2) · [`v0.0.3`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.3) · [`v0.0.4`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.4) · [`v0.0.5`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.5) · [`v0.0.6`](https://github.com/itc-steve/pi-herdr-jev/tree/v0.0.6) · [diff v0.0.5…v0.0.6](https://github.com/itc-steve/pi-herdr-jev/compare/v0.0.5...v0.0.6).
 
 ## Release index
 
 | Track | Release | Date | Flags |
 | --- | --- | --- | --- |
+| Fork | [0.0.6](#v0-0-6) | 2026-12-26 | Ovis sudo approvals, credential redaction and Jev routing |
 | Fork | [0.0.5](#v0-0-5) | 2026-12-20 | Goal checklists and same-session follow-ups |
 | Fork | [0.0.4](#v0-0-4) | 2026-12-11 | Astra 6.3, private routing and local review patches |
 | Fork | [0.0.3](#v0-0-3) | 2026-12-10 | |
@@ -29,6 +30,22 @@ Released tags in this repository: [`v0.0.2`](https://github.com/itc-steve/pi-her
 | Inherited | [1.0.0](#v1-0-0) | 2025-07-23 | Initial public release |
 
 ## Fork releases
+
+<a id="v0-0-6"></a>
+
+### [0.0.6] — 2026-12-26
+
+- Add `ovis_sudo` on interactive Linux Herdr/Ovis terminals: a one-use `ask_user` approval in Ovis Chat or Terminal, direct terminal authentication and exit status only. `herd.json` defaults to `"sudo": "local"` (local plus configured fallback); `"all"` permits any model to ask. Private routing is unchanged.
+- Keep the worker seat while herdr-core reports a marked Pi command approval. Other blocked prompts still time out.
+- Mask HTTP authorization, cookie and API credential headers in text, structured data and header lists. Block ambiguous credentials spanning user text blocks before classification. Preserve split `ask_user` answers and ignore cancelled prompts.
+- Both worker launchers set `JEV_ROUTER_OFF=1` to prevent a second automatic route by `pi-jev-model-router` without changing the parent.
+- Block classifier inputs above 64 KiB of redacted UTF-8 JSON before sending. Skip preference questions without user context and worker votes with fewer than two eligible choices. Explicit private work still bypasses Jev; sensitivity is mandatory otherwise.
+- Accept rounded choice distributions totaling 0.99–1.01 inclusive. Sensitivity above 0.2 requires trusted execution. A gap of exactly 0.15 is not a close call.
+- Explain public overrides, sole candidates, effort escalation and fallback in spawn/status receipts. `worker` remains the admitted identity.
+- Compare same-model effort escalation against the shipped catalog in offline and opt-in live evaluations. No new automatic effort upgrades: in synthetic replay both policies matched 13 of 14 targets, with two additional xhigh selections under the candidate rule.
+- No `herd.json` migration. Finish active jobs before reloading Pi.
+
+**Verification:** Linux typecheck passed; 701 tests passed and one Windows-only test was skipped. The Ovis 0.5.19 bridge accepted both sudo choices with a simulated process on Pi 1.10.0 and 1.12.0. Real sudo authentication, the live three-worker smoke test and visual checks were not run.
 
 <a id="v0-0-5"></a>
 

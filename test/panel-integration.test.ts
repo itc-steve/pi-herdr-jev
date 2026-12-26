@@ -36,6 +36,7 @@ test("real panel lifecycle: remote closes custom UI, abort during setup, termina
     const ctx = { ui: { custom: (factory: any, options: any) => {
       opens++;
       assert.equal(options.overlay, false);
+      assert.deepEqual(options.blocked, { kind: "question", message: "Waiting for your answer" });
       return new Promise<AskUserResult>((resolve) => {
         const done = (result: AskUserResult) => {
           if (closed) return;
@@ -64,6 +65,21 @@ test("real panel lifecycle: remote closes custom UI, abort during setup, termina
     });
     assert.deepEqual(log.filter((e) => e.name === "herdr:blocked").map((e) => e.data.active), [false, true, false]);
     bridge.dispose();
+
+    const approval = sanitizeQuestions([{
+      ...questions[0]!, header: "CMD · SYSTEM:", prompt: 'echo "two  words"\n  echo done',
+      [Symbol.for("pi-herdr-jev.commandApproval")]: true,
+    }]);
+    const commands = createRemoteAsk(events);
+    const ctx = { ui: { custom: async (_factory: unknown, options: any) => {
+      assert.deepEqual(options.blocked, { kind: "permission", message: "Waiting for command approval" });
+      return undefined;
+    } } };
+    const cancelled = await commands.run("approval", approval, (signal, done) => runAskUserPanel(ctx as any, approval, signal, done));
+    assert.equal(cancelled.cancelled, true);
+    const form = log.find(e => e.name === PI_ASK_EVENTS.started && e.data.toolCallId === "approval")!.data;
+    assert.equal(form.questions[0].prompt, 'CMD · SYSTEM:\n\necho "two\u00a0\u00a0words" ↵\n\u00a0\u00a0echo done');
+    commands.dispose();
 
     // Defense in depth: final review submission must reject incomplete required answers.
     const terminal = ui();

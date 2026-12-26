@@ -19,6 +19,7 @@ Related: [README: Privacy — read this first](../README.md#privacy-read-this-fi
 | Surface | Reference behavior | Herd coverage |
 | --- | --- | --- |
 | Known provider tokens, contextual credential fields, PEM, SSH metadata | Pattern masking | Adapted pattern masking; not identical matcher versions |
+| HTTP credentials | Mask header values, not just recognizable token formats | Authorization, Proxy-Authorization, Cookie, Set-Cookie, X-Auth-Token, X-API-Key and API-Key in header lines, quoted shell arguments, JSON (including JSON stored in a log string) and structured values. Named header lists support Fetch pairs, Node raw headers and HAR name/value records. A plain header can consume the rest of its line. Escaped line breaks in JSON logs preserve later instructions. |
 | Exact registered values and encoded variants | Trusted-code registration event; JSON/percent/base64/base64url matching | Not implemented; arbitrary values and encodings can escape detection |
 | Final tool results | Text, adjacent text blocks, nested details and structured results | Covered for untrusted sessions; images/binary data are not inspected |
 | Context and system messages | Request-copy sanitization | Context plus full-system and provider-payload hooks |
@@ -28,7 +29,7 @@ Related: [README: Privacy — read this first](../README.md#privacy-read-this-fi
 | Direct user shell streaming (`!`, `!!`) | Incremental UTF-8/control-sequence filtering, sanitized output files | No shell wrapper; later request/summary text filtering only |
 | Finalized messages before persistence | `message_end` text transform | No general persistence scrub; raw session history may remain |
 | Key-file source check and masked-read overwrite guard | Local source check and same-file write protection | Path/chunk-aware key output masking and agent instructions, not equivalent source/write guards |
-| Hosted classifier | Not a universal auxiliary-request filter | Explicit private spawns bypass the classifier; other spawns send sanitized task, user context and public profiles |
+| Hosted classifier | Not a universal auxiliary-request filter | Explicit private spawns bypass Herd's classifier. Other spawns block before classification if masking is ambiguous across user text blocks or the redacted state and questions exceed 65,536 UTF-8 bytes. |
 | Private execution | No model-specific exemption in upstream extension | Configured local model or per-job allowlisted private session; hosted parents still redact |
 
 Trust-model notes:
@@ -42,6 +43,7 @@ Trust-model notes:
 
 - Pattern redaction is a safety net, not DLP. Unknown passwords, PII, novel formats, unregistered encodings, separated chunks and images may leak. False positives are possible. Keep sensitive values out of prompts, task descriptions, labels, filenames and routing metadata; use references instead.
 - Jobs not explicitly marked `private=true` reach hosted Jev before sensitivity can be inferred. An opted-in hosted fallback (or an existing primary/fallback config omitting `allowHostedFallback`) can receive private originals even when the local primary is healthy but at capacity; new configs explicitly disable this. Legacy `private.workers` lists keep ordered unavailable-primary failover without capacity overflow. Sanitization does not establish TypeSafe retention/ZDR guarantees or reliably detect arbitrary PII. For strict regulatory containment of arbitrary data, a local/trusted classifier or an isolated execution design is still required.
+- Managed worker processes set `JEV_ROUTER_OFF=1` to suppress automatic input routing in supporting versions of `pi-jev-model-router`. This is not a network block: parent input, explicit `jev_route` calls, quota checks and other extensions are outside this guard.
 - Shell commands, other extensions, progress events, raw session files, tool-owned files/logs, and arbitrary outbound network calls are not sandboxed. Signed/opaque provider reasoning metadata is preserved. Hook order and custom transports/extensions can bypass filters.
 - Other redaction extensions may continue masking trusted helpers. Report that blocker rather than disabling another extension from an agent session.
 - Do not claim credentials are safe merely because a marker appeared. Rotate credentials already exposed to an untrusted destination.

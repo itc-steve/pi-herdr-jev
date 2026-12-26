@@ -236,7 +236,7 @@ async function lifecycleFixture(backend: "core" | "herdr", fault?: Fault, failCl
       else if (area === "pane" && action === "run") {
         if (value!.includes("pi --model")) {
           const env: Record<string, string> = {};
-          for (const match of value!.matchAll(/\b(PI_[A-Z_]+)=(?:'([^']*)'|(1))(?= |$)/g)) env[match[1]!] = match[2] ?? match[3]!;
+          for (const match of value!.matchAll(/\b(PI_[A-Z_]+|JEV_ROUTER_OFF)=(?:'([^']*)'|(1))(?= |$)/g)) env[match[1]!] = match[2] ?? match[3]!;
           const argv = ["pi", "--session", value!.match(/--session '([^']+)'/)![1]!];
           addWorker(id!, env, argv);
         } else input(id!, value!);
@@ -260,6 +260,7 @@ for (const backend of ["herdr", "core"] as const) {
   it(`${backend}: executeHerd spawn → report → accept → close contract; public/private env and policy preserved`, async () => {
     const f = await lifecycleFixture(backend);
     const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+    const parentRouter = process.env.JEV_ROUTER_OFF;
     process.env.PI_CODING_AGENT_DIR = "relative-agent-profile";
     const agentDir = resolve(getAgentDir());
     const activeTools = ["read", "tool_search", "custom_probe"];
@@ -268,7 +269,7 @@ for (const backend of ["herdr", "core"] as const) {
       for (const privateJob of [false, true]) {
         const result = await executeHerd(f.runtime, { action: "spawn", worker: "local", task: "Synthetic fixture only", owns: "src/file.ts", forbid: "src/forbidden.ts", output: privateJob ? "private.md" : "public.md", private: privateJob, cwd: f.root });
         const id = result.details.jobId as string;
-        const receipt = { worker: "local", reason: privateJob ? "explicit-private" : "jev-selection", localAvailable: true, fallback: "none" };
+        const receipt = { worker: "local", reason: privateJob ? "explicit-private" : "only-available", localAvailable: true, fallback: "none" };
         const admittedJob = f.runtime.state.jobs[id]!;
         assert.deepEqual(admittedJob.routingReceipt, receipt, "receipt is attached before boot");
         assert.deepEqual(result.details.routingReceipt, receipt);
@@ -290,6 +291,8 @@ for (const backend of ["herdr", "core"] as const) {
         assert.equal(f.runtime.queue.get(id)!.status, "accepted");
         const launch = f.launches.at(-1)!;
         assert.equal(launch.env.PI_HERD_WORKER, "1");
+        assert.equal(launch.env.JEV_ROUTER_OFF, "1");
+        assert.equal(process.env.JEV_ROUTER_OFF, parentRouter);
         assert.deepEqual(JSON.parse(launch.env.PI_HERD_ACTIVE_TOOLS!), activeTools);
         assert.equal(launch.env.PI_PROGRAM_STATUS, "1");
         assert.equal(launch.env.PI_CODING_AGENT_DIR, agentDir);
@@ -314,6 +317,7 @@ for (const backend of ["herdr", "core"] as const) {
           ], { encoding: "utf8", cwd: f.root, env: { ...launch.env, OSC7577_TOKEN: "fixture" } }));
           assert.equal(observed.env.OSC7577_TOKEN, undefined);
           assert.equal(observed.env.PI_PROGRAM_STATUS, "1");
+          assert.equal(observed.env.JEV_ROUTER_OFF, "1");
           assert.equal(observed.env.PI_CODING_AGENT_DIR, agentDir);
           assert.deepEqual(observed.argv, launch.argv.slice(cliIndex + 1));
           assert.ok(!launch.argv.includes("--agent-dir"));
@@ -373,7 +377,7 @@ it("core report-only without output explicitly clears inherited optional output 
     assert.equal(result.details.model, f.runtime.state.jobs[result.details.jobId as string]!.model);
     assert.equal(result.details.private, false);
     assert.equal(result.details.local, true);
-    assert.match(result.text, /worker=local.*public\/local.*jev-selection/);
+    assert.match(result.text, /worker=local.*public\/local.*only-available/);
     assert.deepEqual(result.details.routingReceipt, f.runtime.state.jobs[result.details.jobId as string]!.routingReceipt);
     assert.match(result.text, /verified/);
     assert.equal(f.launches[0]!.env.PI_HERD_OUTPUT, "");

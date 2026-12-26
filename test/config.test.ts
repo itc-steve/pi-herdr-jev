@@ -105,12 +105,14 @@ describe("parseHerdConfig", () => {
     assert.equal(`sglang/${models.providers.sglang.models[0].id}`, cfg.workers.local!.model);
     assert.deepEqual(parseHerdConfig(herd).workers, cfg.workers);
     assert.deepEqual(herd.private, cfg.private);
+    assert.equal(herd.sudo, cfg.sudo);
   });
 
   it("defaults and example expose static effort profiles with one shared OpenAI capacity group", () => {
     const example = JSON.parse(readFileSync(new URL("../herd.json.example", import.meta.url), "utf8"));
     const defaults = parseHerdConfig(defaultConfigObject()), configured = parseHerdConfig(example);
     assert.deepEqual(defaults.workers, configured.workers);
+    assert.equal(example.sudo, defaults.sudo);
     assert.deepEqual(defaults.private, { enabled: true, primary: "local", fallback: "deepseek", allowHostedFallback: false });
     assert.deepEqual(configured.private, defaults.private);
     const { workers } = defaults;

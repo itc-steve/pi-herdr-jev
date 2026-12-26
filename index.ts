@@ -5,7 +5,7 @@ import {
   CompetingPackageError,
 } from "./src/conflict.ts";
 import { loadHerdConfig } from "./src/config.ts";
-import { privateWorkerNames } from "./src/workers.ts";
+import { canRequestSudo, privateWorkerNames } from "./src/workers.ts";
 import {
   createPrivateKeyContinuationTracker,
   isPrivateKeyPath,
@@ -27,6 +27,7 @@ import {
   parseHerdSlashArgs,
 } from "./src/herd/slash.ts";
 import { registerHerdrTool } from "./src/herdr/tool.ts";
+import { registerOvisSudo } from "./src/herdr/sudo.ts";
 import { registerAskUser } from "./src/ask/ask-user.ts";
 import { bindHerdrAttention } from "./src/ask/herdr-attention.ts";
 import { createTerminalClient } from "./src/herdr/runtime.ts";
@@ -174,12 +175,6 @@ export default function (pi: ExtensionAPI) {
   const ui = createHerdUiBinder();
 
   let config = loadHerdConfig();
-  const checkWorkerPolicy = createWorkerPolicyCheck();
-  pi.on("tool_call", (event, ctx) => {
-    if (isToolCallEventType("edit", event) || isToolCallEventType("write", event)) {
-      return checkWorkerPolicy(event, ctx);
-    }
-  });
   // One session-scoped router tracks cancellable pre-admission work.
   const router = createJevRouter();
   // Survive /reload so local GPU seats aren't double-booked across factory runs.
@@ -233,6 +228,18 @@ export default function (pi: ExtensionAPI) {
   const herdrClient = createTerminalClient((command, args, options) =>
     holder.pi.exec(command, args, options),
   );
+  const sudo = herdrClient && process.platform === "linux"
+    ? registerOvisSudo(pi, () => canRequestSudo(config, currentModelIdentity) ? currentModelIdentity : undefined)
+    : undefined;
+  const checkWorkerPolicy = createWorkerPolicyCheck();
+  pi.on("tool_call", (event, ctx) => {
+    if (isToolCallEventType("edit", event) || isToolCallEventType("write", event)) {
+      return checkWorkerPolicy(event, ctx);
+    }
+    if (isToolCallEventType("bash", event) || (event.toolName === "herdr" && event.input.action === "run")) {
+      if (typeof event.input.command === "string") return sudo?.checkCommand(event.input.command, ctx);
+    }
+  });
   const promptGuidelines = isWorker
     ? ["You are a herd worker, not the orchestrator. Do not delegate or accept jobs. Put task questions for the parent in your handoff, not ask_user (human input) or a mailbox. On a parent follow-up, address only the gap within your original permissions, recheck affected goals and update the same report."]
     : herdrClient?.kind === "core"
@@ -541,7 +548,7 @@ export default function (pi: ExtensionAPI) {
 
   if (herdrClient) registerHerdrTool(pi, herdrClient);
   bindHerdrAttention(pi.events);
-  askUser = registerAskUser(pi);
+  askUser = registerAskUser(pi, sudo?.approve);
   registerHerdMessageRenderers(pi);
 
   pi.registerTool({

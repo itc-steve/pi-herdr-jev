@@ -350,6 +350,7 @@ export async function spawnJob(opts: {
     const activeTools = opts.activeTools ? JSON.stringify(opts.activeTools) : "";
     const workerEnv = [
       "PI_HERD_WORKER=1",
+      "JEV_ROUTER_OFF=1",
       `PI_HERD_ACTIVE_TOOLS=${shellQuote(activeTools)}`,
       "PI_PROGRAM_STATUS=1",
       `PI_CODING_AGENT_DIR=${shellQuote(agentDir)}`,
@@ -368,7 +369,7 @@ export async function spawnJob(opts: {
       const argv = piWorkerArgv(args, getPackageDir());
       coreJobLabel = `pi-herdr:${randomUUID()}`;
       coreLaunch = { argv, jobLabel: coreJobLabel, env: {
-        PI_HERD_WORKER: "1", PI_HERD_ACTIVE_TOOLS: activeTools, PI_PROGRAM_STATUS: "1",
+        PI_HERD_WORKER: "1", JEV_ROUTER_OFF: "1", PI_HERD_ACTIVE_TOOLS: activeTools, PI_PROGRAM_STATUS: "1",
         PI_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: dirname(sessionFile), PI_HERD_ROOT: resolve(cwd),
         PI_HERD_OWNS: JSON.stringify(owns), PI_HERD_FORBID: JSON.stringify(forbid),
         PI_HERD_OUTPUT: outputPath ?? "", PI_HERD_PRIVATE: isPrivate ? "1" : "",

@@ -81,8 +81,10 @@ reviewTest("skips private jobs; non-Git, binary, large, secret-marker and symlin
   start();
   rmSync(join(root, "tree"), { recursive: true });
   symlinkSync(join(root, ".git"), join(root, "tree"));
+  writeFileSync(join(root, "headers"), "Set-Cookie: sid=FixtureOnly\n");
   const patch = finish();
-  assert.doesNotMatch(patch, /must not appear|synthetic/);
+  assert.doesNotMatch(patch, /must not appear|synthetic|FixtureOnly/);
+  assert.ok(state.reviewDiffs!.get("job")!.omitted.has("headers"));
   assert.match(reviewDiffPointer(state, "job"), /omitted/);
   rmSync(join(root, ".git"), { recursive: true });
   start();
